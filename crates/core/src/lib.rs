@@ -6,10 +6,11 @@ mod attempt;
 mod classify;
 mod error;
 mod pipeline;
+mod retry;
 pub mod settings;
 
 pub use attempt::Attempt;
 pub use classify::{Classify, Outcome};
 pub use error::{ResilienceError, SettingsError, TimeoutKind};
 pub use pipeline::Pipeline;
-pub use settings::PipelineSettings;
+pub use settings::{Jitter, PipelineSettings, RetrySettings};
