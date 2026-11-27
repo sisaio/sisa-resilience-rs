@@ -17,6 +17,7 @@ cloning. Nothing is on crates.io yet; the [roadmap](ROADMAP.md) says what comes 
 | --- | --- |
 | How the crates fit, the guarantees, what each failure does and the rules | [docs/architecture.md](docs/architecture.md) |
 | What one crate does | Its page in [docs/specs/](docs/specs/README.md) |
+| The metrics, spans and logs | [docs/observability.md](docs/observability.md) |
 | Why something was chosen | [docs/adr/](docs/adr/README.md) |
 | The checks, tests, code style, labels and Git rules | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Labels, milestones, rulesets and the release setup | [.github/scripts/README.md](.github/scripts/README.md) |

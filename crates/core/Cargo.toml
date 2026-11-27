@@ -24,8 +24,10 @@ serde = { workspace = true }
 # The timers behind every timeout.
 tokio = { workspace = true }
 
-# The debug events each attempt records.
+# The spans and debug events each call records, and the OpenTelemetry metrics API it counts
+# through.
 tracing = { workspace = true }
+opentelemetry = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "test-util"] }

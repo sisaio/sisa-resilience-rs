@@ -81,7 +81,8 @@ bulkhead innermost, so the breaker counts every attempt and the bulkhead caps at
 - Every timer runs on `tokio::time`, so paused test time moves it. Nothing reads the wall clock;
   `clippy.toml` bans `SystemTime::now`, `Instant::now` and `thread::sleep`.
 - A pipeline holds no task and no global state; what clones share sits behind an `Arc` in the
-  pipeline itself.
+  pipeline itself. The one global is the metric instruments, which OpenTelemetry's global meter
+  provider makes process-wide anyway.
 - Info spans and warnings carry the pipeline's name and the strategy, never what a call carried;
   debug events may carry the attempt number and the outcome.
 

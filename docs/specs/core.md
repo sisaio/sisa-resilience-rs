@@ -19,6 +19,7 @@ classifiers for particular clients; those are crates of their own.
 | `Attempt` | What the operation knows: its number, from 1, and the time the call has left |
 | `ResilienceError<E>` | `Inner(E)`, or `Timeout { kind }` with `TimeoutKind::Total` or `Attempt` |
 | `SettingsError` | A name or setting out of range, with the field and the reason |
+| `metrics` | The metrics a pipeline records, listed in its module docs; its items are `#[doc(hidden)]` |
 | `settings::MAX_DURATION_MS` | The longest any duration setting may be: 365 days |
 
 `execute` takes an `FnMut(Attempt) -> Future`, such as an async closure that borrows what it
@@ -31,7 +32,12 @@ uses: `pipeline.execute(async |attempt| client.get(url).send().await)`.
    `attempt_timeout_ms` when it is set.
 3. It classifies the attempt's result and records a debug event with the outcome.
 4. It returns the result, its error as `ResilienceError::Inner`; or, when a timeout elapses first,
-   drops the attempt and returns `ResilienceError::Timeout` naming the timeout.
+   drops the attempt, counts it in `sisa.resilience.timeouts`, and returns
+   `ResilienceError::Timeout` naming the timeout.
+5. It records the call's duration and how it ended in `sisa.resilience.call.duration`.
+
+The call runs in an info span `pipeline execute`, and each attempt in a debug span
+`pipeline attempt`; [observability.md](../observability.md) lists them with the metrics.
 
 Defaults: `total_timeout_ms` 30 000, `attempt_timeout_ms` 8 000.
 

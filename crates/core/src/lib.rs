@@ -5,6 +5,7 @@
 mod attempt;
 mod classify;
 mod error;
+pub mod metrics;
 mod pipeline;
 pub mod settings;
 

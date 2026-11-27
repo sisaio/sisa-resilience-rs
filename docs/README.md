@@ -10,6 +10,7 @@ dependency is called, and run each call through `execute`. Add the `sisa-resilie
 docs/
 ├── README.md          this page: the index and the words used everywhere
 ├── architecture.md    how the crates fit: goals, crate map, strategy order, guarantees, failures, rules
+├── observability.md   the metrics, spans and logs, and what is worth an alert
 ├── specs/             what each crate does: one page per crate
 ├── adr/               architecture decision records: why it is this way
 └── templates/         the crate spec and the flow; the ADR template is in adr/
@@ -25,6 +26,7 @@ coding agents. What each type does for users is in its Rust docs, not here.
 | You want to | Read |
 | --- | --- |
 | See how the parts fit, the order strategies run in and what each failure does | [architecture.md](architecture.md) |
+| Watch pipelines in production: metrics, spans, logs | [observability.md](observability.md) |
 | Change or use one crate | Its page in [specs/](specs/README.md) |
 | Know why something was chosen, before proposing another way | [adr/](adr/README.md) |
 | Know what's next | [ROADMAP.md](../ROADMAP.md) |

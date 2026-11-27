@@ -46,6 +46,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 (set -e; for f in ""; do cargo check -p sisa-resilience --features "$f" --locked; done)
+cargo tree -i opentelemetry --all-features --edges normal --locked > /dev/null
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 cargo +1.89 check --workspace --all-targets --all-features --locked
 cargo nextest run --workspace --all-features --locked
@@ -54,6 +55,10 @@ cargo deny check
 cargo semver-checks --workspace --all-features --baseline-rev origin/main   # unless labeled `breaking`
 lychee --offline --include-fragments --hidden --exclude-path '(^|/)(\.git|\.claude|target)/' './**/*.md'
 ```
+
+`cargo tree -i opentelemetry` fails when the build holds two versions of `opentelemetry`. Two
+semver-incompatible versions are two crates with two sets of global providers, so a pipeline on the
+one the application didn't set up would record its metrics into nothing.
 
 A weekly workflow also checks the workspace with every direct dependency at its lowest allowed
 version: `cargo +nightly update -Z direct-minimal-versions`, then `cargo check --workspace
@@ -131,8 +136,8 @@ A change to any of these is breaking: it takes `!` in the commit and the `breaki
 
 - Every public Rust item that isn't `#[doc(hidden)]`.
 - The settings' field names, which config files use, and what each default is.
-- The metric names and attributes, and the span names and fields: dashboards and alerts match on
-  them.
+- The metric names and attributes, and the span names and fields, in
+  [docs/observability.md](docs/observability.md): dashboards and alerts match on them.
 - The strategy order a pipeline runs, in [Architecture](docs/architecture.md#strategy-order).
 
 What stays open: the settings struct, the error enums and `Outcome` are `#[non_exhaustive]`, so a
