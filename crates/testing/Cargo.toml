@@ -1,0 +1,17 @@
+[package]
+name = "sisa-resilience-testing"
+description = "Test helpers shared by the Sisa Resilience crates: a dependency that answers from a script"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The delays a scripted answer waits, on paused test time.
+tokio = { workspace = true }
