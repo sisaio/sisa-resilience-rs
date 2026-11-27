@@ -1,0 +1,29 @@
+[package]
+name = "sisa-resilience"
+description = "Resilience for Rust services: timeouts, retries and result classification, built once per dependency and shared"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["resilience", "retry", "timeout", "circuit-breaker", "async"]
+categories = ["asynchronous", "network-programming"]
+
+[lints]
+workspace = true
+
+[features]
+# None yet: the adapter and classifier crates add theirs.
+default = []
+
+[dependencies]
+# One crate per part; this one only re-exports them.
+sisa-resilience-core = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt"] }
+
+[package.metadata.docs.rs]
+all-features = true
