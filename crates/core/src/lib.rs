@@ -4,6 +4,7 @@
 
 mod attempt;
 mod breaker;
+mod bulkhead;
 mod classify;
 mod error;
 pub mod metrics;
@@ -15,4 +16,6 @@ pub use attempt::Attempt;
 pub use classify::{Classify, Outcome};
 pub use error::{ResilienceError, SettingsError, TimeoutKind};
 pub use pipeline::Pipeline;
-pub use settings::{CircuitBreakerSettings, Jitter, PipelineSettings, RetrySettings};
+pub use settings::{
+    BulkheadSettings, CircuitBreakerSettings, Jitter, PipelineSettings, RetrySettings,
+};
