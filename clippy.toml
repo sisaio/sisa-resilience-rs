@@ -1,0 +1,15 @@
+# Deadlines use the monotonic clock through `tokio::time`, so paused test time moves them. The
+# library reads no wall clock yet: the first reader goes in one clock module, with an ADR.
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "deadlines are monotonic; a wall-clock reader needs an ADR" },
+    { path = "std::time::Instant::now", reason = "use tokio::time::Instant, which paused test time moves" },
+    { path = "std::thread::sleep", reason = "use tokio::time::sleep, which paused test time moves" },
+]
+
+# Names are whole words: no single letter is allowed, not even clippy's default i, j, n, x, y, z
+# and w.
+allowed-idents-below-min-chars = []
+
+# `unwrap_used` and `dbg_macro` are for library code; tests may use both.
+allow-unwrap-in-tests = true
+allow-dbg-in-tests = true

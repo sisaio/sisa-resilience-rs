@@ -1,2 +1,55 @@
 # sisa-resilience-rs
-Retry, timeout, circuit breaker, bulkhead and fallback for Rust services.
+
+[![CI](https://github.com/sisaio/sisa-resilience-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sisaio/sisa-resilience-rs/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/sisaio/sisa-resilience-rs/graph/badge.svg)](https://codecov.io/gh/sisaio/sisa-resilience-rs)
+[![MSRV](https://img.shields.io/badge/MSRV-1.89-blue)](https://github.com/sisaio/sisa-resilience-rs/blob/main/Cargo.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sisaio/sisa-resilience-rs/blob/main/LICENSE)
+
+Resilience for Rust services: every call to a dependency runs through one pipeline of strategies,
+built once per dependency and shared by cloning.
+
+```rust
+use sisa_resilience::{Outcome, Pipeline, PipelineSettings};
+
+// What a result means: an HTTP 5xx or a transport error may pass, anything else won't.
+let classify = |result: &Result<u16, std::io::Error>| match result {
+    Ok(500..) | Err(_) => Outcome::transient(None),
+    Ok(_) => Outcome::Success,
+};
+
+let mut settings = PipelineSettings::default();
+settings.total_timeout_ms = Some(10_000);
+
+let payments = Pipeline::new("payments-api", classify)?.with_settings(settings)?;
+let status = payments.execute(async |attempt| call(attempt).await).await?;
+```
+
+## What it does
+
+| Strategy | Setting | Default | Since |
+| --- | --- | --- | --- |
+| Total timeout: the whole call, every attempt included | `total_timeout_ms` | 30 s | 0.1.0 |
+| Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s | 0.1.0 |
+
+The strategies run in a fixed order, outermost first, whatever order the settings list them in;
+[Architecture](docs/architecture.md#strategy-order) shows it. Retry, a circuit breaker, a bulkhead,
+hedging and fallback follow, as the [roadmap](ROADMAP.md) says.
+
+Settings are a plain struct with serde, so a pipeline reads its settings from a config file under
+its name. Durations are milliseconds in fields that end in `_ms`, and `validate` names the field
+that is out of range.
+
+## Crates
+
+Everything comes from one crate, `sisa-resilience`. Each part is also its own crate:
+[core](https://github.com/sisaio/sisa-resilience-rs/tree/main/crates/core) holds the pipeline, its
+settings and the strategies.
+
+## Docs
+
+The [docs](docs/README.md) explain how the library works, [CONTRIBUTING.md](CONTRIBUTING.md) the
+checks and the Git rules, and the [decisions](docs/adr/README.md) why it is this way.
+
+## License
+
+[MIT](LICENSE).
