@@ -30,7 +30,7 @@ flowchart TD
 | Crate and its spec | Published | Main types | What it holds |
 | --- | --- | --- | --- |
 | [`sisa-resilience`](specs/facade.md) | Yes | Everything below that an application uses | Re-exports only; features add the adapter and classifier crates as they arrive |
-| [`sisa-resilience-core`](specs/core.md) | Yes | `Pipeline`, `PipelineSettings`, `CircuitBreakerSettings`, `Classify`, `Outcome`, `Attempt`, `ResilienceError`, `SettingsError` | The pipeline, its settings and their limits, result classification, and the strategies |
+| [`sisa-resilience-core`](specs/core.md) | Yes | `Pipeline`, `PipelineSettings`, `CircuitBreakerSettings`, `BulkheadSettings`, `Classify`, `Outcome`, `Attempt`, `ResilienceError`, `SettingsError` | The pipeline, its settings and their limits, result classification, and the strategies |
 | [`sisa-resilience-testing`](specs/testing.md) | No | `FakeDependency` | A dependency that answers from a script, for this workspace's tests |
 
 ## Strategy order
@@ -40,7 +40,7 @@ is skipped; none can be moved.
 
 ```mermaid
 flowchart LR
-    call([execute]) --> total[Total timeout] --> retry[Retry] --> breaker[Circuit breaker] --> attempt[Attempt timeout] --> operation([operation])
+    call([execute]) --> total[Total timeout] --> retry[Retry] --> breaker[Circuit breaker] --> attempt[Attempt timeout] --> bulkhead[Bulkhead] --> operation([operation])
 ```
 
 | # | Strategy | Setting | Default | Since |
@@ -49,11 +49,13 @@ flowchart LR
 | 2 | Retry: another attempt after a transient failure or an attempt timeout, with jittered exponential backoff and a retry budget | `retry` | 3 attempts, 100 ms doubling to 5 s, full jitter, 10% budget | 0.1.0 |
 | 3 | Circuit breaker: rejects attempts while too many recent ones failed | `circuit_breaker` | Off; when on, opens at 50% of at least 10 attempts in 30 s, for 30 s | 0.2.0 |
 | 4 | Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s | 0.1.0 |
+| 5 | Bulkhead: caps attempts in flight, with a bounded queue | `bulkhead` | Off; when on, 100 at once and no queue | 0.2.0 |
 
 Retry sits between the two timeouts, so each attempt gets its own timeout and every attempt and
 wait counts against the total. The circuit breaker sits inside retry, so it counts every attempt,
-and outside the attempt timeout, so an attempt that times out counts as a failure. The bulkhead,
-planned next, goes innermost, so it caps attempts in flight.
+and outside the attempt timeout, so an attempt that times out counts as a failure. The bulkhead
+is innermost, so it caps attempts in flight, and a wait for a slot counts against the attempt
+timeout.
 
 ### Retry
 
@@ -92,17 +94,28 @@ stateDiagram-v2
     HalfOpen --> Open: probe failed
 ```
 
+### Bulkhead
+
+1. An attempt takes one of `max_concurrent` slots, shared by the pipeline's clones, and gives it
+   back when it ends or is dropped.
+2. With every slot taken, it waits for one in a queue of at most `max_queued` attempts, within its
+   attempt timeout.
+3. With the queue full too, it is rejected with `ResilienceError::BulkheadFull` without running
+   the operation, and the call ends with it, unretried. The circuit breaker doesn't count a
+   rejection: the dependency wasn't called.
+
 ## Guarantees and limits
 
 | | |
 | --- | --- |
 | **Guaranteed** | A call returns within `total_timeout_ms` of `execute` starting, plus the time the operation's future takes to drop. |
 | **Guaranteed** | An attempt is dropped within `attempt_timeout_ms` of starting, and its `ResilienceError::Timeout` names `Attempt`. |
-| **Guaranteed** | Settings that `execute` uses passed `validate`: no zero duration, none over 365 days, at least one attempt, a base delay no longer than the max delay, a budget ratio over 0 and under 1, a failure ratio over 0 and at most 1, at least one breaker attempt, and an attempt timeout under the total divided by `max_attempts`. |
+| **Guaranteed** | Settings that `execute` uses passed `validate`: no zero duration, none over 365 days, at least one attempt, a base delay no longer than the max delay, a budget ratio over 0 and under 1, a failure ratio over 0 and at most 1, at least one breaker attempt, at least one bulkhead slot, and an attempt timeout under the total divided by `max_attempts`. |
 | **Guaranteed** | A call makes at most `max_attempts` attempts, and retries never wait past the total timeout's deadline. |
 | **Guaranteed** | Once a pipeline's saved retries are spent, its retries add at most `budget_ratio` extra calls per call, across all its clones. |
 | **Guaranteed** | A retry after a transient outcome with a `retry_after` waits at least that long. |
 | **Guaranteed** | While the circuit is open, the operation isn't run, and the call returns `ResilienceError::CircuitOpen` at once. At most one probe runs at a time. |
+| **Guaranteed** | At most `max_concurrent` attempts of a pipeline and its clones run the operation at once, and at most `max_queued` wait for a slot. |
 | **Not guaranteed** | A retry runs the operation again, so a write that reached the dependency before failing may be applied twice. Only retry idempotent operations, or classify their failures `Permanent`. |
 | **Not guaranteed** | With no total timeout, a `retry_after` from the dependency is waited in full, however long. |
 | **Not guaranteed** | A timeout drops the operation's future at its next `.await`. Work it started outside that future, or a request already sent, may still finish on the dependency. Only wrap operations whose cancellation is safe. |
@@ -118,6 +131,7 @@ stateDiagram-v2
 | Retries stop: attempts done, the wait reaches the deadline, or the budget is spent | The last attempt's result | A debug event `retries stopped` with `cause` (`attempts`, `deadline` or `budget`) |
 | The last attempt runs past `attempt_timeout_ms` | `ResilienceError::Timeout { kind: Attempt }` | A debug event `attempt timeout elapsed` |
 | The circuit breaker is open, or half-open with a probe running | `ResilienceError::CircuitOpen`, with no retry | A debug event `circuit open; attempt rejected`; `sisa.resilience.rejections` with `strategy` `breaker` |
+| The bulkhead's slots are taken and its queue full | `ResilienceError::BulkheadFull`, with no retry | A debug event `bulkhead full; attempt rejected`; `sisa.resilience.rejections` with `strategy` `bulkhead` |
 | The circuit opens or closes | Nothing: the attempt's own result | An info event `circuit opened` or `circuit closed`; `sisa.resilience.breaker.state` |
 | The call runs past `total_timeout_ms` | `ResilienceError::Timeout { kind: Total }` | A debug event `total timeout elapsed` |
 | Settings out of range | `SettingsError` from `with_settings`, naming the field | The returned error |
@@ -131,8 +145,8 @@ stateDiagram-v2
   the field. Settings reject unknown fields, so a misspelled one can't keep its default silently.
 - Every timer runs on `tokio::time`, so paused test time moves it. Nothing reads the wall clock;
   `clippy.toml` bans `SystemTime::now`, `Instant::now` and `thread::sleep`.
-- A pipeline holds no task and no global state; what clones share, such as the retry budget and
-  the circuit breaker, sits behind an `Arc` in the pipeline itself. The one global is the metric instruments, which
+- A pipeline holds no task and no global state; what clones share, such as the retry budget, the
+  circuit breaker and the bulkhead, sits behind an `Arc` in the pipeline itself. The one global is the metric instruments, which
   OpenTelemetry's global meter provider makes process-wide anyway.
 - Jitter's randomness comes from the standard library's `RandomState`, so retry needs no random
   number crate.

@@ -38,10 +38,11 @@ coding agents. What each type does for users is in its Rust docs, not here.
   cache, a queue.
 - **Pipeline**: a `Pipeline`, the named set of strategies that every call to one dependency goes
   through. Its name, such as `payments-api`, tells pipelines apart in metrics and traces.
-- **Strategy**: one thing a pipeline does to a call: a timeout, a retry, a circuit breaker, and a
-  bulkhead later.
+- **Strategy**: one thing a pipeline does to a call: a timeout, a retry, a circuit breaker or a
+  bulkhead.
 - **Circuit**: a pipeline's circuit breaker. Closed, it lets attempts through; open, it rejects
   them; half-open, it lets one through as a probe.
+- **Bulkhead**: a pipeline's cap on attempts in flight, with a bounded queue for the ones waiting.
 - **Call** and **attempt**: a call is one `execute`; each time it runs the operation is an attempt.
 - **Outcome**: what a result means, as a `Classify` decides it: `Success`, `Transient` (worth
   another attempt, perhaps after a wait the dependency asked for) or `Permanent`.

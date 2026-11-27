@@ -21,7 +21,7 @@ list every metric with its attributes and what it counts.
 | `sisa.resilience.retries` | counter | `pipeline`, `reason`: `transient` or `timeout` |
 | `sisa.resilience.retries.exhausted` | counter | `pipeline`, `cause`: `attempts`, `budget` or `deadline` |
 | `sisa.resilience.timeouts` | counter | `pipeline`, `kind`: `total` or `attempt` |
-| `sisa.resilience.rejections` | counter | `pipeline`, `strategy`: `breaker` |
+| `sisa.resilience.rejections` | counter | `pipeline`, `strategy`: `breaker` or `bulkhead` |
 | `sisa.resilience.breaker.state` | gauge | `pipeline`; 0 closed, 1 half-open, 2 open |
 | `sisa.resilience.call.duration` | histogram, seconds | `pipeline`, `outcome`: `success`, `transient`, `permanent`, `timeout` or `rejected` |
 
@@ -41,6 +41,8 @@ Worth an alert ([Failures](architecture.md#failures) says what causes each):
 - `retries` growing faster than calls: the dependency is degrading before it fails outright.
 - `breaker.state` at 2: the circuit is open and callers get `CircuitOpen`; `rejections` says how
   many.
+- `rejections` with `strategy` `bulkhead` above 0: the dependency is slower than the cap allows
+  for, or the cap is too low.
 - The `call.duration` p99 near `total_timeout_ms`: the timeout, not the dependency, sets latency.
 
 ## Spans
