@@ -14,6 +14,8 @@ classifiers for particular clients; those are crates of their own.
 | --- | --- |
 | `Pipeline<C>` | A named set of strategies, built with `new(name, classify)?` and `with_settings(settings)?`, cloned to share, run with `execute` |
 | `PipelineSettings` | The settings, a `#[non_exhaustive]` serde struct with `validate` |
+| `RetrySettings` | The `retry` table: `max_attempts`, `base_delay_ms`, `max_delay_ms`, `jitter`, `budget_ratio` |
+| `Jitter` | How a retry's wait is spread: `Full` or `None`, `"full"` or `"none"` in config |
 | `Classify<T, E>` | What a result means; any `Fn(&Result<T, E>) -> Outcome` is one |
 | `Outcome` | `Success`, `Transient { retry_after }` or `Permanent` |
 | `Attempt` | What the operation knows: its number, from 1, and the time the call has left |
@@ -26,19 +28,26 @@ uses: `pipeline.execute(async |attempt| client.get(url).send().await)`.
 
 ## Behaviour
 
-1. `execute` takes the deadline `total_timeout_ms` from now, when it is set.
+1. `execute` takes the deadline `total_timeout_ms` from now, when it is set, and, when `retry` is
+   set, adds `budget_ratio` of a retry to the pipeline's retry budget.
 2. It runs attempt 1 of the operation, with that deadline in its `Attempt`, under
    `attempt_timeout_ms` when it is set.
-3. It classifies the attempt's result and records a debug event with the outcome.
-4. It returns the result, its error as `ResilienceError::Inner`; or, when a timeout elapses first,
-   drops the attempt and returns `ResilienceError::Timeout` naming the timeout.
+3. It classifies the attempt's result and records a debug event with the outcome. An attempt
+   timeout counts as transient.
+4. On a transient outcome, it retries as [Retry](../architecture.md#retry) says: it waits the
+   jittered backoff, or the outcome's `retry_after` when longer, and runs the next attempt, while
+   `max_attempts`, the deadline and the budget allow.
+5. It returns the last attempt's result, its error as `ResilienceError::Inner`; or, when a timeout
+   elapses first, drops the attempt and returns `ResilienceError::Timeout` naming the timeout.
 
-Defaults: `total_timeout_ms` 30 000, `attempt_timeout_ms` 8 000.
+Defaults: `total_timeout_ms` 30 000, `attempt_timeout_ms` 8 000, and `retry` on with
+`max_attempts` 3, `base_delay_ms` 100, `max_delay_ms` 5 000, `jitter` full and `budget_ratio`
+0.1.
 
 ## Guarantees and limits
 
 See [Guarantees and limits](../architecture.md#guarantees-and-limits). This crate adds none of its
-own.
+own. The retry budget saves at most 10 retries, a constant rather than a setting.
 
 ## Errors
 
@@ -49,7 +58,8 @@ own.
 
 ## Formats
 
-None yet: the headers a pipeline reads, such as `Retry-After`, arrive with the classifiers.
+None yet: the headers a pipeline reads, such as `Retry-After`, arrive with the classifiers. A
+classifier passes a parsed `Retry-After` as the `retry_after` of `Outcome::Transient`.
 
 ## Open questions
 
