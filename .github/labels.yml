@@ -30,6 +30,7 @@ labels:
   # One area per crate, named like the commit scope.
   - { name: "area:facade",  color: "fbca04", description: "sisa-resilience: the facade crate, its features and re-exports." }
   - { name: "area:core",    color: "fbca04", description: "sisa-resilience-core: pipelines, strategies, settings, errors, metrics." }
+  - { name: "area:tower",   color: "fbca04", description: "sisa-resilience-tower: the tower layer and service." }
   - { name: "area:testing", color: "fbca04", description: "sisa-resilience-testing: the shared test helpers." }
   # Set by release-plz on the release PR.
   - { name: "release", color: "c5def5", description: "The release PR that release-plz opens." }

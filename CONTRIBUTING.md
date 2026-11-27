@@ -45,7 +45,7 @@ dependency change updates the lock file on purpose and commits it.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-(set -e; for f in ""; do cargo check -p sisa-resilience --features "$f" --locked; done)
+(set -e; for f in "" tower; do cargo check -p sisa-resilience --features "$f" --locked; done)
 cargo tree -i opentelemetry --all-features --edges normal --locked > /dev/null
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 cargo +1.89 check --workspace --all-targets --all-features --locked
@@ -168,7 +168,7 @@ Every issue and pull request gets labels from these groups, so anyone can filter
 | Group | Labels | Rule |
 | --- | --- | --- |
 | Type | `type:feature`, `type:bug`, `type:security`, `type:perf`, `type:docs`, `type:chore`, `type:deps` | One. On a PR, the one its title's type maps to: `feat`, `fix` or `revert`, `security`, `perf`, `docs`; `type:chore` for `refactor`, `test`, `build`, `ci` and `chore`. |
-| Area | `area:facade`, `area:core`, `area:testing`, `area:ci` | Every part the change touches. An area is named like its commit scope. |
+| Area | `area:facade`, `area:core`, `area:tower`, `area:testing`, `area:ci` | Every part the change touches. An area is named like its commit scope. |
 | State | `needs-info`, `blocked`, `priority:high`, `breaking`, `good first issue`, `help wanted` | When they apply. |
 | Automated | `type:deps`, `release` | Set by Dependabot and release-plz on their PRs. |
 
@@ -229,8 +229,8 @@ What was wrong and why this fixes it, wrapped at 72 columns.
 
 - The subject is `type(scope): summary`, at most 72 characters, with no period at the end. Write
   the summary in the imperative, starting lowercase: "add", "fix", "keep".
-- The scope is optional. Use it when the change sits in one crate: `core`, `testing` or
-  `facade`. Every repository also has `deps` for a
+- The scope is optional. Use it when the change sits in one crate: `core`, `tower`,
+  `testing` or `facade`. Every repository also has `deps` for a
   dependency bump, `docs` for the pages in `docs/`, and `release`.
 - Add `!` after the type or scope for a breaking change (`feat(core)!: ...`), and say how to
   migrate in the body.

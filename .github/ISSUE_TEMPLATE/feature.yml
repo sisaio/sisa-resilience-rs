@@ -16,6 +16,7 @@ body:
       options:
         - sisa-resilience
         - sisa-resilience-core
+        - sisa-resilience-tower
         - A new crate
         - Not sure
     validations:

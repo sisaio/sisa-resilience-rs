@@ -1,6 +1,6 @@
 [package]
 name = "sisa-resilience"
-description = "Resilience for Rust services: timeouts, retries and result classification, built once per dependency and shared"
+description = "Resilience for Rust services: timeouts, retries, a circuit breaker and a bulkhead, built once per dependency and shared"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -15,12 +15,15 @@ categories = ["asynchronous", "network-programming"]
 workspace = true
 
 [features]
-# None yet: the adapter and classifier crates add theirs.
+# None on by default; each turns on one adapter or classifier crate.
 default = []
+# `sisa_resilience::tower`: run tower services through a pipeline.
+tower = ["dep:sisa-resilience-tower"]
 
 [dependencies]
 # One crate per part; this one only re-exports them.
 sisa-resilience-core = { workspace = true }
+sisa-resilience-tower = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt"] }

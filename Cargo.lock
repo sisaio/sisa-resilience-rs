@@ -289,6 +289,7 @@ name = "sisa-resilience"
 version = "0.1.0"
 dependencies = [
  "sisa-resilience-core",
+ "sisa-resilience-tower",
  "tokio",
 ]
 
@@ -312,6 +313,16 @@ dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
  "tokio",
+]
+
+[[package]]
+name = "sisa-resilience-tower"
+version = "0.1.0"
+dependencies = [
+ "sisa-resilience-core",
+ "sisa-resilience-testing",
+ "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -341,6 +352,12 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "sync_wrapper"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
 
 [[package]]
 name = "thiserror"
@@ -382,6 +399,32 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "tower"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebe5ef63511595f1344e2d5cfa636d973292adc0eec1f0ad45fae9f0851ab1d4"
+dependencies = [
+ "futures-core",
+ "futures-util",
+ "pin-project-lite",
+ "sync_wrapper",
+ "tower-layer",
+ "tower-service",
+]
+
+[[package]]
+name = "tower-layer"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e"
+
+[[package]]
+name = "tower-service"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracing"

@@ -68,7 +68,7 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           api=false
           if git diff --no-renames --name-only "$BASE...$HEAD" | grep -qE \
-            '^crates/(core|sisa-resilience)/(src/|Cargo\.toml$)|^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.github/workflows/ci\.yml)$'; then
+            '^crates/(core|tower|sisa-resilience)/(src/|Cargo\.toml$)|^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.github/workflows/ci\.yml)$'; then
             api=true
           fi
           echo "api=$api" >> "$GITHUB_OUTPUT"
@@ -158,7 +158,7 @@ jobs:
       # Alone, so the workspace's other members don't turn its features on.
       - name: Build the facade with each feature
         run: |
-          for features in ""; do
+          for features in "" tower; do
             cargo check -p sisa-resilience --features "$features" --locked
           done
 
