@@ -1,0 +1,33 @@
+[package]
+name = "sisa-resilience-core"
+description = "Pipelines, settings, result classification and the strategies of Sisa Resilience"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["resilience", "retry", "timeout", "async"]
+categories = ["asynchronous", "network-programming"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The error types' `Display` and `Error` implementations.
+thiserror = { workspace = true }
+
+# The settings' serialization traits.
+serde = { workspace = true }
+
+# The timers behind every timeout.
+tokio = { workspace = true }
+
+# The debug events each attempt records.
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "test-util"] }
+serde_json = { workspace = true }
+sisa-resilience-testing = { workspace = true }
