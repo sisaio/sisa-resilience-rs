@@ -105,7 +105,8 @@ counts every attempt and the bulkhead caps attempts in flight.
 - Every timer runs on `tokio::time`, so paused test time moves it. Nothing reads the wall clock;
   `clippy.toml` bans `SystemTime::now`, `Instant::now` and `thread::sleep`.
 - A pipeline holds no task and no global state; what clones share, such as the retry budget, sits
-  behind an `Arc` in the pipeline itself.
+  behind an `Arc` in the pipeline itself. The one global is the metric instruments, which
+  OpenTelemetry's global meter provider makes process-wide anyway.
 - Jitter's randomness comes from the standard library's `RandomState`, so retry needs no random
   number crate.
 - Info spans and warnings carry the pipeline's name and the strategy, never what a call carried;

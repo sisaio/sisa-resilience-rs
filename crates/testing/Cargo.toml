@@ -1,6 +1,6 @@
 [package]
 name = "sisa-resilience-testing"
-description = "Test helpers shared by the Sisa Resilience crates: a dependency that answers from a script"
+description = "Test helpers shared by the Sisa Resilience crates: a dependency that answers from a script, and the metrics pipelines record"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -15,3 +15,7 @@ workspace = true
 [dependencies]
 # The delays a scripted answer waits, on paused test time.
 tokio = { workspace = true }
+
+# Reading back what pipelines record: the SDK's in-memory exporter.
+opentelemetry = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
