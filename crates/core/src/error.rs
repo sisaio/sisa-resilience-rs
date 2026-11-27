@@ -38,6 +38,11 @@ pub enum ResilienceError<E> {
         /// The timeout that elapsed.
         kind: TimeoutKind,
     },
+
+    /// The circuit breaker is open, so the attempt was rejected without running the operation,
+    /// and the call ended there.
+    #[error("the circuit is open")]
+    CircuitOpen,
 }
 
 impl<E> ResilienceError<E> {
@@ -45,7 +50,7 @@ impl<E> ResilienceError<E> {
     pub fn into_inner(self) -> Option<E> {
         match self {
             Self::Inner(error) => Some(error),
-            Self::Timeout { .. } => None,
+            Self::Timeout { .. } | Self::CircuitOpen => None,
         }
     }
 

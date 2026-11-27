@@ -9,7 +9,7 @@ each type does for users is in its Rust docs.
 ## Goals
 
 - **One pipeline per dependency.** Every call to `payments-api` goes through the same strategies,
-  and clones share their state, so later strategies such as a circuit breaker see every call.
+  and clones share their state, so a circuit breaker sees every call.
 - **Results, not only errors.** A `Classify` says what each result means, so an HTTP 503 that
   arrives as `Ok` can be retried and a 400 that arrives as `Err` is not.
 - **A fixed, documented order.** The library orders the strategies; settings only turn them on
@@ -30,7 +30,7 @@ flowchart TD
 | Crate and its spec | Published | Main types | What it holds |
 | --- | --- | --- | --- |
 | [`sisa-resilience`](specs/facade.md) | Yes | Everything below that an application uses | Re-exports only; features add the adapter and classifier crates as they arrive |
-| [`sisa-resilience-core`](specs/core.md) | Yes | `Pipeline`, `PipelineSettings`, `Classify`, `Outcome`, `Attempt`, `ResilienceError`, `SettingsError` | The pipeline, its settings and their limits, result classification, and the strategies |
+| [`sisa-resilience-core`](specs/core.md) | Yes | `Pipeline`, `PipelineSettings`, `CircuitBreakerSettings`, `Classify`, `Outcome`, `Attempt`, `ResilienceError`, `SettingsError` | The pipeline, its settings and their limits, result classification, and the strategies |
 | [`sisa-resilience-testing`](specs/testing.md) | No | `FakeDependency` | A dependency that answers from a script, for this workspace's tests |
 
 ## Strategy order
@@ -40,19 +40,20 @@ is skipped; none can be moved.
 
 ```mermaid
 flowchart LR
-    call([execute]) --> total[Total timeout] --> retry[Retry] --> attempt[Attempt timeout] --> operation([operation])
+    call([execute]) --> total[Total timeout] --> retry[Retry] --> breaker[Circuit breaker] --> attempt[Attempt timeout] --> operation([operation])
 ```
 
 | # | Strategy | Setting | Default | Since |
 | --- | --- | --- | --- | --- |
 | 1 | Total timeout: the whole call, every attempt and wait included | `total_timeout_ms` | 30 s | 0.1.0 |
 | 2 | Retry: another attempt after a transient failure or an attempt timeout, with jittered exponential backoff and a retry budget | `retry` | 3 attempts, 100 ms doubling to 5 s, full jitter, 10% budget | 0.1.0 |
-| 3 | Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s | 0.1.0 |
+| 3 | Circuit breaker: rejects attempts while too many recent ones failed | `circuit_breaker` | Off; when on, opens at 50% of at least 10 attempts in 30 s, for 30 s | 0.2.0 |
+| 4 | Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s | 0.1.0 |
 
 Retry sits between the two timeouts, so each attempt gets its own timeout and every attempt and
-wait counts against the total. The strategies planned next take their place inside retry, as the
-[roadmap](../ROADMAP.md) says: the circuit breaker, then the bulkhead innermost, so the breaker
-counts every attempt and the bulkhead caps attempts in flight.
+wait counts against the total. The circuit breaker sits inside retry, so it counts every attempt,
+and outside the attempt timeout, so an attempt that times out counts as a failure. The bulkhead,
+planned next, goes innermost, so it caps attempts in flight.
 
 ### Retry
 
@@ -69,20 +70,44 @@ counts every attempt and the bulkhead caps attempts in flight.
    ([ADR-0005](adr/0005-one-retry-budget-per-pipeline.md)): each call adds `budget_ratio` of a
    retry, each retry takes one, and it holds at most 10, which a new pipeline starts with.
 
+### Circuit breaker
+
+1. Closed: each attempt that ends counts in a window of the last `window_ms`, kept in 10 buckets.
+   A transient outcome or an attempt timeout is a failure; `Success` and `Permanent` are not.
+2. When an attempt fails and the window holds at least `min_attempts` attempts, `failure_ratio` of
+   them failed, the circuit opens.
+3. Open: every attempt is rejected with `ResilienceError::CircuitOpen` without running the
+   operation, and the call ends with it, unretried, for `break_ms`.
+4. Half-open: the first attempt after the break runs as the only probe. Its success closes the
+   circuit with an empty window, its failure opens it again, and a probe dropped before it ends
+   lets the next attempt probe instead
+   ([ADR-0006](adr/0006-open-the-circuit-on-a-failure-ratio.md)).
+
+```mermaid
+stateDiagram-v2
+    [*] --> Closed
+    Closed --> Open: failure_ratio of at least min_attempts failed
+    Open --> HalfOpen: break_ms passed, next attempt probes
+    HalfOpen --> Closed: probe succeeded
+    HalfOpen --> Open: probe failed
+```
+
 ## Guarantees and limits
 
 | | |
 | --- | --- |
 | **Guaranteed** | A call returns within `total_timeout_ms` of `execute` starting, plus the time the operation's future takes to drop. |
 | **Guaranteed** | An attempt is dropped within `attempt_timeout_ms` of starting, and its `ResilienceError::Timeout` names `Attempt`. |
-| **Guaranteed** | Settings that `execute` uses passed `validate`: no zero duration, none over 365 days, at least one attempt, a base delay no longer than the max delay, a budget ratio over 0 and under 1, and an attempt timeout under the total divided by `max_attempts`. |
+| **Guaranteed** | Settings that `execute` uses passed `validate`: no zero duration, none over 365 days, at least one attempt, a base delay no longer than the max delay, a budget ratio over 0 and under 1, a failure ratio over 0 and at most 1, at least one breaker attempt, and an attempt timeout under the total divided by `max_attempts`. |
 | **Guaranteed** | A call makes at most `max_attempts` attempts, and retries never wait past the total timeout's deadline. |
 | **Guaranteed** | Once a pipeline's saved retries are spent, its retries add at most `budget_ratio` extra calls per call, across all its clones. |
 | **Guaranteed** | A retry after a transient outcome with a `retry_after` waits at least that long. |
+| **Guaranteed** | While the circuit is open, the operation isn't run, and the call returns `ResilienceError::CircuitOpen` at once. At most one probe runs at a time. |
 | **Not guaranteed** | A retry runs the operation again, so a write that reached the dependency before failing may be applied twice. Only retry idempotent operations, or classify their failures `Permanent`. |
 | **Not guaranteed** | With no total timeout, a `retry_after` from the dependency is waited in full, however long. |
 | **Not guaranteed** | A timeout drops the operation's future at its next `.await`. Work it started outside that future, or a request already sent, may still finish on the dependency. Only wrap operations whose cancellation is safe. |
 | **Not guaranteed** | An operation that blocks its thread without an `.await` can't be timed out. |
+| **Not guaranteed** | Each pipeline built with `with_settings` has its own breaker: two pipelines built for one dependency don't share a circuit. Build one and clone it. |
 
 ## Failures
 
@@ -92,6 +117,8 @@ counts every attempt and the bulkhead caps attempts in flight.
 | An attempt fails transiently or times out, and a retry is allowed | Nothing yet: the next attempt runs after the wait | A debug event `retrying` with the attempt and the wait |
 | Retries stop: attempts done, the wait reaches the deadline, or the budget is spent | The last attempt's result | A debug event `retries stopped` with `cause` (`attempts`, `deadline` or `budget`) |
 | The last attempt runs past `attempt_timeout_ms` | `ResilienceError::Timeout { kind: Attempt }` | A debug event `attempt timeout elapsed` |
+| The circuit breaker is open, or half-open with a probe running | `ResilienceError::CircuitOpen`, with no retry | A debug event `circuit open; attempt rejected`; `sisa.resilience.rejections` with `strategy` `breaker` |
+| The circuit opens or closes | Nothing: the attempt's own result | An info event `circuit opened` or `circuit closed`; `sisa.resilience.breaker.state` |
 | The call runs past `total_timeout_ms` | `ResilienceError::Timeout { kind: Total }` | A debug event `total timeout elapsed` |
 | Settings out of range | `SettingsError` from `with_settings`, naming the field | The returned error |
 
@@ -104,8 +131,8 @@ counts every attempt and the bulkhead caps attempts in flight.
   the field. Settings reject unknown fields, so a misspelled one can't keep its default silently.
 - Every timer runs on `tokio::time`, so paused test time moves it. Nothing reads the wall clock;
   `clippy.toml` bans `SystemTime::now`, `Instant::now` and `thread::sleep`.
-- A pipeline holds no task and no global state; what clones share, such as the retry budget, sits
-  behind an `Arc` in the pipeline itself. The one global is the metric instruments, which
+- A pipeline holds no task and no global state; what clones share, such as the retry budget and
+  the circuit breaker, sits behind an `Arc` in the pipeline itself. The one global is the metric instruments, which
   OpenTelemetry's global meter provider makes process-wide anyway.
 - Jitter's randomness comes from the standard library's `RandomState`, so retry needs no random
   number crate.

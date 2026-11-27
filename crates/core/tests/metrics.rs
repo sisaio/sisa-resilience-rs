@@ -5,7 +5,9 @@
 use std::time::Duration;
 
 use opentelemetry::KeyValue;
-use sisa_resilience_core::{Jitter, Outcome, Pipeline, PipelineSettings, RetrySettings};
+use sisa_resilience_core::{
+    CircuitBreakerSettings, Jitter, Outcome, Pipeline, PipelineSettings, RetrySettings,
+};
 use sisa_resilience_testing::{FakeDependency, Metrics};
 
 fn classify(result: &Result<&'static str, &'static str>) -> Outcome {
@@ -17,7 +19,7 @@ fn classify(result: &Result<&'static str, &'static str>) -> Outcome {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_pipeline_counts_retries_timeouts_and_call_durations() {
+async fn a_pipeline_counts_retries_timeouts_rejections_and_call_durations() {
     let metrics = Metrics::install();
 
     // One attempt per call: a success, a permanent and a transient failure, an attempt timeout.
@@ -73,6 +75,22 @@ async fn a_pipeline_counts_retries_timeouts_and_call_durations() {
         .execute(async |_attempt| flaky.call().await)
         .await;
 
+    // A circuit that opens after two transient failures, then rejects the third call.
+    let mut breaker = CircuitBreakerSettings::default();
+    breaker.min_attempts = 2;
+    let mut breaking = PipelineSettings::default();
+    breaking.retry = None;
+    breaking.circuit_breaker = Some(breaker);
+    let breaking = pipeline.clone().with_settings(breaking).unwrap();
+    let failing = FakeDependency::new()
+        .then(Duration::ZERO, Err("reset"))
+        .then(Duration::ZERO, Err("reset"));
+    for _call in 0..3 {
+        let _result = breaking
+            .execute(async |_attempt| failing.call().await)
+            .await;
+    }
+
     let attribute = |key, value| [KeyValue::new(key, value)];
 
     assert_eq!(
@@ -94,8 +112,23 @@ async fn a_pipeline_counts_retries_timeouts_and_call_durations() {
             "sisa.resilience.call.duration",
             &attribute("outcome", "transient")
         ),
-        2
+        4
     );
+    assert_eq!(
+        metrics.value(
+            "sisa.resilience.call.duration",
+            &attribute("outcome", "rejected")
+        ),
+        1
+    );
+    assert_eq!(
+        metrics.value(
+            "sisa.resilience.rejections",
+            &attribute("strategy", "breaker")
+        ),
+        1
+    );
+    assert_eq!(metrics.value("sisa.resilience.breaker.state", &[]), 2);
     assert_eq!(
         metrics.value(
             "sisa.resilience.call.duration",
