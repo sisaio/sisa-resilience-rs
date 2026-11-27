@@ -19,6 +19,8 @@ fn pipeline(
     let mut settings = PipelineSettings::default();
     settings.total_timeout_ms = total_ms;
     settings.attempt_timeout_ms = attempt_ms;
+    // One attempt per call, so each test's script has one answer.
+    settings.retry = None;
     Pipeline::new("users-api", classify)
         .and_then(|pipeline| pipeline.with_settings(settings))
         .expect("the test's settings are valid")

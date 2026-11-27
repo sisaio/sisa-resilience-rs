@@ -41,6 +41,8 @@ coding agents. What each type does for users is in its Rust docs, not here.
 - **Call** and **attempt**: a call is one `execute`; each time it runs the operation is an attempt.
 - **Outcome**: what a result means, as a `Classify` decides it: `Success`, `Transient` (worth
   another attempt, perhaps after a wait the dependency asked for) or `Permanent`.
+- **Retry budget**: the retries a pipeline may still make, shared by its clones: each call adds
+  `budget_ratio` of a retry and each retry takes one, so retries add at most that share of load.
 - **Settings**: a `PipelineSettings`, with every duration in milliseconds in a field ending `_ms`.
 
 ## How docs grow

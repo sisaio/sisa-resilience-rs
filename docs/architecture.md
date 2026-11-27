@@ -40,17 +40,34 @@ is skipped; none can be moved.
 
 ```mermaid
 flowchart LR
-    call([execute]) --> total[Total timeout] --> attempt[Attempt timeout] --> operation([operation])
+    call([execute]) --> total[Total timeout] --> retry[Retry] --> attempt[Attempt timeout] --> operation([operation])
 ```
 
 | # | Strategy | Setting | Default | Since |
 | --- | --- | --- | --- | --- |
 | 1 | Total timeout: the whole call, every attempt and wait included | `total_timeout_ms` | 30 s | 0.1.0 |
-| 2 | Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s | 0.1.0 |
+| 2 | Retry: another attempt after a transient failure or an attempt timeout, with jittered exponential backoff and a retry budget | `retry` | 3 attempts, 100 ms doubling to 5 s, full jitter, 10% budget | 0.1.0 |
+| 3 | Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s | 0.1.0 |
 
-The strategies planned next take their place in this order, as the
-[roadmap](../ROADMAP.md) says: retry between the two timeouts, then the circuit breaker, then the
-bulkhead innermost, so the breaker counts every attempt and the bulkhead caps attempts in flight.
+Retry sits between the two timeouts, so each attempt gets its own timeout and every attempt and
+wait counts against the total. The strategies planned next take their place inside retry, as the
+[roadmap](../ROADMAP.md) says: the circuit breaker, then the bulkhead innermost, so the breaker
+counts every attempt and the bulkhead caps attempts in flight.
+
+### Retry
+
+1. An attempt whose classifier says `Outcome::Transient`, or that runs past `attempt_timeout_ms`,
+   may be retried; `Success` and `Permanent` end the call with that attempt's result.
+2. The wait after attempt `n` is `base_delay_ms` × 2^(n − 1), at most `max_delay_ms`. Full jitter
+   picks a random wait between 0 and that; `jitter = "none"` waits it exactly. A `retry_after` on
+   the outcome, such as from `Retry-After`, raises the wait to at least that long.
+3. The retry isn't made, and the call returns the last attempt's result, when `max_attempts`
+   attempts are done, when the wait would reach the total timeout's deadline, or when the retry
+   budget holds less than one retry; checked in that order, so only a retry that will happen
+   spends budget.
+4. The retry budget is a token bucket per pipeline, shared by its clones
+   ([ADR-0005](adr/0005-one-retry-budget-per-pipeline.md)): each call adds `budget_ratio` of a
+   retry, each retry takes one, and it holds at most 10, which a new pipeline starts with.
 
 ## Guarantees and limits
 
@@ -58,7 +75,12 @@ bulkhead innermost, so the breaker counts every attempt and the bulkhead caps at
 | --- | --- |
 | **Guaranteed** | A call returns within `total_timeout_ms` of `execute` starting, plus the time the operation's future takes to drop. |
 | **Guaranteed** | An attempt is dropped within `attempt_timeout_ms` of starting, and its `ResilienceError::Timeout` names `Attempt`. |
-| **Guaranteed** | Settings that `execute` uses passed `validate`: no zero duration, none over 365 days, and an attempt timeout under the total. |
+| **Guaranteed** | Settings that `execute` uses passed `validate`: no zero duration, none over 365 days, at least one attempt, a base delay no longer than the max delay, a budget ratio over 0 and under 1, and an attempt timeout under the total divided by `max_attempts`. |
+| **Guaranteed** | A call makes at most `max_attempts` attempts, and retries never wait past the total timeout's deadline. |
+| **Guaranteed** | Once a pipeline's saved retries are spent, its retries add at most `budget_ratio` extra calls per call, across all its clones. |
+| **Guaranteed** | A retry after a transient outcome with a `retry_after` waits at least that long. |
+| **Not guaranteed** | A retry runs the operation again, so a write that reached the dependency before failing may be applied twice. Only retry idempotent operations, or classify their failures `Permanent`. |
+| **Not guaranteed** | With no total timeout, a `retry_after` from the dependency is waited in full, however long. |
 | **Not guaranteed** | A timeout drops the operation's future at its next `.await`. Work it started outside that future, or a request already sent, may still finish on the dependency. Only wrap operations whose cancellation is safe. |
 | **Not guaranteed** | An operation that blocks its thread without an `.await` can't be timed out. |
 
@@ -66,8 +88,10 @@ bulkhead innermost, so the breaker counts every attempt and the bulkhead caps at
 
 | Failure | What the call returns | Where it shows |
 | --- | --- | --- |
-| The operation returns `Err` | `ResilienceError::Inner` with that error | A debug event with the outcome its classifier gave |
-| An attempt runs past `attempt_timeout_ms` | `ResilienceError::Timeout { kind: Attempt }` | A debug event `attempt timeout elapsed` |
+| The operation returns `Err` | `ResilienceError::Inner` with that error, from the last attempt | A debug event with the outcome its classifier gave |
+| An attempt fails transiently or times out, and a retry is allowed | Nothing yet: the next attempt runs after the wait | A debug event `retrying` with the attempt and the wait |
+| Retries stop: attempts done, the wait reaches the deadline, or the budget is spent | The last attempt's result | A debug event `retries stopped` with `cause` (`attempts`, `deadline` or `budget`) |
+| The last attempt runs past `attempt_timeout_ms` | `ResilienceError::Timeout { kind: Attempt }` | A debug event `attempt timeout elapsed` |
 | The call runs past `total_timeout_ms` | `ResilienceError::Timeout { kind: Total }` | A debug event `total timeout elapsed` |
 | Settings out of range | `SettingsError` from `with_settings`, naming the field | The returned error |
 
@@ -80,8 +104,10 @@ bulkhead innermost, so the breaker counts every attempt and the bulkhead caps at
   the field. Settings reject unknown fields, so a misspelled one can't keep its default silently.
 - Every timer runs on `tokio::time`, so paused test time moves it. Nothing reads the wall clock;
   `clippy.toml` bans `SystemTime::now`, `Instant::now` and `thread::sleep`.
-- A pipeline holds no task and no global state; what clones share sits behind an `Arc` in the
-  pipeline itself.
+- A pipeline holds no task and no global state; what clones share, such as the retry budget, sits
+  behind an `Arc` in the pipeline itself.
+- Jitter's randomness comes from the standard library's `RandomState`, so retry needs no random
+  number crate.
 - Info spans and warnings carry the pipeline's name and the strategy, never what a call carried;
   debug events may carry the attempt number and the outcome.
 

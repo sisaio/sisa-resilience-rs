@@ -12,7 +12,7 @@
 //!     Ok(_) => Outcome::Success,
 //! };
 //!
-//! // A call may take 30 seconds in all, and one attempt 8, by default.
+//! // A call may take 30 seconds in all and one attempt 8, with up to 3 attempts, by default.
 //! let payments = Pipeline::new("payments-api", classify)?.with_settings(PipelineSettings::default())?;
 //!
 //! let status = payments.execute(async |_attempt| Ok(200)).await?;
@@ -23,6 +23,6 @@
 //! ```
 
 pub use sisa_resilience_core::{
-    Attempt, Classify, Outcome, Pipeline, PipelineSettings, ResilienceError, SettingsError,
-    TimeoutKind, settings,
+    Attempt, Classify, Jitter, Outcome, Pipeline, PipelineSettings, ResilienceError, RetrySettings,
+    SettingsError, TimeoutKind, settings,
 };
