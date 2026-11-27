@@ -23,6 +23,6 @@
 //! ```
 
 pub use sisa_resilience_core::{
-    Attempt, Classify, Jitter, Outcome, Pipeline, PipelineSettings, ResilienceError, RetrySettings,
-    SettingsError, TimeoutKind, settings,
+    Attempt, CircuitBreakerSettings, Classify, Jitter, Outcome, Pipeline, PipelineSettings,
+    ResilienceError, RetrySettings, SettingsError, TimeoutKind, settings,
 };

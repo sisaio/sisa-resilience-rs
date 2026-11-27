@@ -21,10 +21,12 @@ list every metric with its attributes and what it counts.
 | `sisa.resilience.retries` | counter | `pipeline`, `reason`: `transient` or `timeout` |
 | `sisa.resilience.retries.exhausted` | counter | `pipeline`, `cause`: `attempts`, `budget` or `deadline` |
 | `sisa.resilience.timeouts` | counter | `pipeline`, `kind`: `total` or `attempt` |
-| `sisa.resilience.call.duration` | histogram, seconds | `pipeline`, `outcome`: `success`, `transient`, `permanent` or `timeout` |
+| `sisa.resilience.rejections` | counter | `pipeline`, `strategy`: `breaker` |
+| `sisa.resilience.breaker.state` | gauge | `pipeline`; 0 closed, 1 half-open, 2 open |
+| `sisa.resilience.call.duration` | histogram, seconds | `pipeline`, `outcome`: `success`, `transient`, `permanent`, `timeout` or `rejected` |
 
-`outcome` is what the classifier called the last attempt's result, or `timeout` when a timeout
-ended the call. Count calls with the histogram's count. An attempt that times out and is retried
+`outcome` is what the classifier called the last attempt's result, `timeout` when a timeout
+ended the call, or `rejected` when a strategy rejected it. Count calls with the histogram's count. An attempt that times out and is retried
 counts once in `timeouts` and once in `retries`, with `reason` `timeout`.
 
 Each pipeline name keeps one set of series in the SDK for the life of the process. Keep names a
@@ -37,6 +39,8 @@ Worth an alert ([Failures](architecture.md#failures) says what causes each):
 - `retries.exhausted` above 0: calls failed with the dependency still failing; `cause` says
   whether the attempts, the budget or the deadline ran out.
 - `retries` growing faster than calls: the dependency is degrading before it fails outright.
+- `breaker.state` at 2: the circuit is open and callers get `CircuitOpen`; `rejections` says how
+  many.
 - The `call.duration` p99 near `total_timeout_ms`: the timeout, not the dependency, sets latency.
 
 ## Spans
@@ -58,10 +62,10 @@ so a call and the spans it causes are kept or dropped together.
 
 ## Logs
 
-A pipeline logs nothing above debug today: a timeout or a failed attempt comes back to the caller
-as an error, so it is the caller's to log. A warning is kept for an error the library handles
-itself and the caller never sees, and later strategies follow the same rule: a circuit breaker
-opening or closing will be one line at info.
+A timeout, a failed attempt or a rejection comes back to the caller as an error, so it is the
+caller's to log, and the pipeline logs it at debug. A circuit opening or closing is one line at
+info, `circuit opened` or `circuit closed`, with the pipeline's name; going half-open is debug. A
+warning is kept for an error the library handles itself and the caller never sees.
 
 Every target starts with `sisa_resilience`, so one filter covers all crates:
 

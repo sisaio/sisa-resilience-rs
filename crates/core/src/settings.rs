@@ -1,4 +1,4 @@
-//! A pipeline's settings, its retry settings, and the 365-day limit on durations.
+//! A pipeline's settings, the settings of each strategy, and the 365-day limit on durations.
 
 use std::time::Duration;
 
@@ -138,6 +138,92 @@ impl Default for RetrySettings {
     }
 }
 
+/// How a pipeline's circuit breaker decides to stop letting attempts through. It counts the
+/// attempts of the last `window_ms`; once it holds `min_attempts` and `failure_ratio` of them
+/// failed, it opens and rejects every attempt for `break_ms`, then lets one through as a probe,
+/// whose success closes it again. Build them from [`default`](Default::default) and set fields on
+/// it, or read them from the `circuit_breaker` table of a pipeline's settings:
+///
+/// ```toml
+/// [payments-api.circuit_breaker]
+/// failure_ratio = 0.5
+/// min_attempts = 10
+/// window_ms = 30000
+/// break_ms = 30000
+/// ```
+///
+/// An attempt fails, for the breaker, when its classifier calls it transient or it runs past the
+/// attempt timeout; a success or a permanent failure says the dependency answered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CircuitBreakerSettings {
+    /// The share of failed attempts in the window that opens the circuit: 0.5 by default.
+    pub failure_ratio: f64,
+
+    /// The fewest attempts the window must hold before the circuit can open, so a few failures
+    /// on a quiet pipeline don't open it: 10 by default.
+    pub min_attempts: u32,
+
+    /// How far back the breaker counts attempts: 30 seconds by default.
+    pub window_ms: u64,
+
+    /// How long an open circuit rejects attempts before it lets a probe through: 30 seconds by
+    /// default.
+    pub break_ms: u64,
+}
+
+impl CircuitBreakerSettings {
+    /// Fails on the first setting out of range, naming it.
+    fn validate(&self) -> Result<(), SettingsError> {
+        if !(self.failure_ratio > 0.0 && self.failure_ratio <= 1.0) {
+            return Err(SettingsError::new(
+                "circuit_breaker.failure_ratio",
+                format!("is {}; it must be over 0 and at most 1", self.failure_ratio),
+            ));
+        }
+        if self.min_attempts == 0 {
+            return Err(SettingsError::new(
+                "circuit_breaker.min_attempts",
+                "is 0; use 1 to let a single failure open the circuit",
+            ));
+        }
+        check_duration(
+            "circuit_breaker.window_ms",
+            Some(self.window_ms),
+            "the breaker needs a window to count attempts in",
+        )?;
+        check_duration(
+            "circuit_breaker.break_ms",
+            Some(self.break_ms),
+            "an open circuit needs a break before its probe",
+        )
+    }
+
+    /// How far back the breaker counts, as a [`Duration`].
+    pub(crate) fn window(&self) -> Duration {
+        Duration::from_millis(self.window_ms)
+    }
+
+    /// How long an open circuit rejects attempts, as a [`Duration`].
+    pub(crate) fn break_duration(&self) -> Duration {
+        Duration::from_millis(self.break_ms)
+    }
+}
+
+// Starting points from the usual guidance: open when half the attempts of the last 30 seconds
+// failed, out of at least 10, and probe again after 30 seconds.
+impl Default for CircuitBreakerSettings {
+    fn default() -> Self {
+        Self {
+            failure_ratio: 0.5,
+            min_attempts: 10,
+            window_ms: 30_000,
+            break_ms: 30_000,
+        }
+    }
+}
+
 /// A pipeline's settings. Build them from [`default`](Default::default) and set fields on it, or
 /// read them from a config file, where they sit under the pipeline's name:
 ///
@@ -167,6 +253,10 @@ pub struct PipelineSettings {
     /// How a call that failed transiently is retried: [`RetrySettings::default`] by default.
     /// `None`, or a `max_attempts` of 1, makes no retries.
     pub retry: Option<RetrySettings>,
+
+    /// When the circuit breaker stops letting attempts through: off (`None`) by default. Turn it
+    /// on with [`CircuitBreakerSettings::default`] or a `circuit_breaker` table.
+    pub circuit_breaker: Option<CircuitBreakerSettings>,
 }
 
 impl PipelineSettings {
@@ -185,6 +275,9 @@ impl PipelineSettings {
 
         if let Some(retry) = &self.retry {
             retry.validate()?;
+        }
+        if let Some(breaker) = &self.circuit_breaker {
+            breaker.validate()?;
         }
 
         let attempts = self.retry.as_ref().map_or(1, |retry| retry.max_attempts);
@@ -221,6 +314,7 @@ impl Default for PipelineSettings {
             total_timeout_ms: Some(30_000),
             attempt_timeout_ms: Some(8_000),
             retry: Some(RetrySettings::default()),
+            circuit_breaker: None,
         }
     }
 }
@@ -266,6 +360,7 @@ mod tests {
             total_timeout_ms: Some(10_000),
             attempt_timeout_ms: Some(10_000),
             retry: None,
+            ..PipelineSettings::default()
         };
 
         assert_eq!(
@@ -403,5 +498,70 @@ mod tests {
         let read = serde_json::from_str::<PipelineSettings>(r#"{ "total_timeout": 10000 }"#);
 
         assert!(read.is_err());
+    }
+
+    fn with_breaker(breaker: CircuitBreakerSettings) -> PipelineSettings {
+        PipelineSettings {
+            circuit_breaker: Some(breaker),
+            ..PipelineSettings::default()
+        }
+    }
+
+    #[test]
+    fn the_breaker_defaults_are_valid() {
+        with_breaker(CircuitBreakerSettings::default())
+            .validate()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_failure_ratio_outside_zero_to_one_is_rejected() {
+        for failure_ratio in [0.0, 1.1, f64::NAN] {
+            let settings = with_breaker(CircuitBreakerSettings {
+                failure_ratio,
+                ..CircuitBreakerSettings::default()
+            });
+
+            assert_eq!(
+                settings.validate().unwrap_err().field(),
+                "circuit_breaker.failure_ratio"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_min_attempts_are_rejected() {
+        let settings = with_breaker(CircuitBreakerSettings {
+            min_attempts: 0,
+            ..CircuitBreakerSettings::default()
+        });
+
+        assert_eq!(
+            settings.validate().unwrap_err().field(),
+            "circuit_breaker.min_attempts"
+        );
+    }
+
+    #[test]
+    fn a_zero_break_is_rejected_by_name() {
+        let settings = with_breaker(CircuitBreakerSettings {
+            break_ms: 0,
+            ..CircuitBreakerSettings::default()
+        });
+
+        assert_eq!(
+            settings.validate().unwrap_err().field(),
+            "circuit_breaker.break_ms"
+        );
+    }
+
+    #[test]
+    fn breaker_settings_read_from_json_keep_unset_defaults() {
+        let settings: PipelineSettings =
+            serde_json::from_str(r#"{ "circuit_breaker": { "min_attempts": 20 } }"#).unwrap();
+
+        let breaker = settings.circuit_breaker.unwrap();
+        assert_eq!(breaker.min_attempts, 20);
+        assert_eq!(breaker.break_ms, 30_000);
     }
 }

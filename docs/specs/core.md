@@ -15,11 +15,12 @@ classifiers for particular clients; those are crates of their own.
 | `Pipeline<C>` | A named set of strategies, built with `new(name, classify)?` and `with_settings(settings)?`, cloned to share, run with `execute` |
 | `PipelineSettings` | The settings, a `#[non_exhaustive]` serde struct with `validate` |
 | `RetrySettings` | The `retry` table: `max_attempts`, `base_delay_ms`, `max_delay_ms`, `jitter`, `budget_ratio` |
+| `CircuitBreakerSettings` | The `circuit_breaker` table: `failure_ratio`, `min_attempts`, `window_ms`, `break_ms` |
 | `Jitter` | How a retry's wait is spread: `Full` or `None`, `"full"` or `"none"` in config |
 | `Classify<T, E>` | What a result means; any `Fn(&Result<T, E>) -> Outcome` is one |
 | `Outcome` | `Success`, `Transient { retry_after }` or `Permanent` |
 | `Attempt` | What the operation knows: its number, from 1, and the time the call has left |
-| `ResilienceError<E>` | `Inner(E)`, or `Timeout { kind }` with `TimeoutKind::Total` or `Attempt` |
+| `ResilienceError<E>` | `Inner(E)`; `Timeout { kind }` with `TimeoutKind::Total` or `Attempt`; or `CircuitOpen` |
 | `SettingsError` | A name or setting out of range, with the field and the reason |
 | `metrics` | The metrics a pipeline records, listed in its module docs; its items are `#[doc(hidden)]` |
 | `settings::MAX_DURATION_MS` | The longest any duration setting may be: 365 days |
@@ -31,37 +32,43 @@ uses: `pipeline.execute(async |attempt| client.get(url).send().await)`.
 
 1. `execute` takes the deadline `total_timeout_ms` from now, when it is set, and, when `retry` is
    set, adds `budget_ratio` of a retry to the pipeline's retry budget.
-2. It runs attempt 1 of the operation, with that deadline in its `Attempt`, under
+2. When `circuit_breaker` is set, it asks the breaker to let the attempt through. An open circuit
+   rejects it: the call returns `ResilienceError::CircuitOpen` without running the operation,
+   counted in `sisa.resilience.rejections`.
+3. It runs attempt 1 of the operation, with that deadline in its `Attempt`, under
    `attempt_timeout_ms` when it is set.
-3. It classifies the attempt's result and records a debug event with the outcome. An attempt
-   timeout counts as transient.
-4. On a transient outcome, it retries as [Retry](../architecture.md#retry) says: it waits the
+4. It classifies the attempt's result and records a debug event with the outcome. An attempt
+   timeout counts as transient. The breaker counts a transient outcome as a failure, and may
+   open, as [Circuit breaker](../architecture.md#circuit-breaker) says.
+5. On a transient outcome, it retries as [Retry](../architecture.md#retry) says: it waits the
    jittered backoff, or the outcome's `retry_after` when longer, and runs the next attempt, while
    `max_attempts`, the deadline and the budget allow. Each retry counts in
    `sisa.resilience.retries`, and a stop with retries still wanted in
    `sisa.resilience.retries.exhausted`.
-5. It returns the last attempt's result, its error as `ResilienceError::Inner`; or, when a timeout
+6. It returns the last attempt's result, its error as `ResilienceError::Inner`; or, when a timeout
    elapses first, drops the attempt, counts it in `sisa.resilience.timeouts`, and returns
    `ResilienceError::Timeout` naming the timeout.
-6. It records the call's duration and how it ended in `sisa.resilience.call.duration`.
+7. It records the call's duration and how it ended in `sisa.resilience.call.duration`.
 
 The call runs in an info span `pipeline execute`, and each attempt in a debug span
 `pipeline attempt`; [observability.md](../observability.md) lists them with the metrics.
 
 Defaults: `total_timeout_ms` 30 000, `attempt_timeout_ms` 8 000, and `retry` on with
 `max_attempts` 3, `base_delay_ms` 100, `max_delay_ms` 5 000, `jitter` full and `budget_ratio`
-0.1.
+0.1. `circuit_breaker` is off; turned on, it defaults to `failure_ratio` 0.5, `min_attempts` 10,
+`window_ms` 30 000 and `break_ms` 30 000.
 
 ## Guarantees and limits
 
 See [Guarantees and limits](../architecture.md#guarantees-and-limits). This crate adds none of its
-own. The retry budget saves at most 10 retries, a constant rather than a setting.
+own. The retry budget saves at most 10 retries, and the breaker's window has 10 buckets, both
+constants rather than settings.
 
 ## Errors
 
 | Type | Says |
 | --- | --- |
-| `ResilienceError<E>` | Returned by `execute`: the operation's own error, or the timeout that stopped it |
+| `ResilienceError<E>` | Returned by `execute`: the operation's own error, the timeout that stopped it, or the open circuit that rejected it |
 | `SettingsError` | Returned by `new` for an empty name, and by `with_settings` and `validate` for a setting out of range |
 
 ## Formats

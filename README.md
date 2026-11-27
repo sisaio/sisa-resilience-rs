@@ -29,11 +29,13 @@ let status = payments.execute(async |attempt| call(attempt).await).await?;
 | Strategy | Setting | Default | Since |
 | --- | --- | --- | --- |
 | Total timeout: the whole call, every attempt included | `total_timeout_ms` | 30 s | 0.1.0 |
+| Retry: jittered exponential backoff within a retry budget | `retry` | 3 attempts | 0.1.0 |
+| Circuit breaker: fail fast while a dependency keeps failing | `circuit_breaker` | Off | 0.2.0 |
 | Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s | 0.1.0 |
 
 The strategies run in a fixed order, outermost first, whatever order the settings list them in;
-[Architecture](docs/architecture.md#strategy-order) shows it. Retry, a circuit breaker, a bulkhead,
-hedging and fallback follow, as the [roadmap](ROADMAP.md) says.
+[Architecture](docs/architecture.md#strategy-order) shows it. A bulkhead, hedging and fallback
+follow, as the [roadmap](ROADMAP.md) says.
 
 Settings are a plain struct with serde, so a pipeline reads its settings from a config file under
 its name. Durations are milliseconds in fields that end in `_ms`, and `validate` names the field

@@ -9,7 +9,9 @@
 //! | `sisa.resilience.retries` | counter | Attempts a pipeline started again, with `reason` `transient` for a result its classifier called transient or `timeout` for an attempt timeout |
 //! | `sisa.resilience.retries.exhausted` | counter | Calls that failed with retries left to want but none allowed, with `cause` `attempts` when `max_attempts` ran out, `budget` when the retry budget was empty, or `deadline` when the next attempt couldn't start before the total timeout |
 //! | `sisa.resilience.timeouts` | counter | Timeouts that elapsed, with `kind` `total` for the whole call or `attempt` for one attempt |
-//! | `sisa.resilience.call.duration` | histogram, seconds | How long each `execute` took, with `outcome`: `success`, `transient` or `permanent` as the classifier called the last attempt's result, or `timeout` when a timeout ended the call |
+//! | `sisa.resilience.rejections` | counter | Attempts a strategy rejected without running the operation, with `strategy` `breaker` for an open circuit |
+//! | `sisa.resilience.breaker.state` | gauge | Where a pipeline's circuit stands: 0 closed, 1 half-open, 2 open; recorded when the breaker is built and on each change |
+//! | `sisa.resilience.call.duration` | histogram, seconds | How long each `execute` took, with `outcome`: `success`, `transient` or `permanent` as the classifier called the last attempt's result, `timeout` when a timeout ended the call, or `rejected` when a strategy rejected it |
 //!
 //! Every metric has a `pipeline` attribute with the pipeline's name. Each name keeps its series in
 //! the SDK for the life of the process, so keep pipeline names a fixed set, one per dependency,
@@ -35,7 +37,7 @@ use std::{
 
 use opentelemetry::{
     KeyValue, Value, global,
-    metrics::{Counter, Histogram},
+    metrics::{Counter, Gauge, Histogram},
 };
 
 use crate::{Outcome, TimeoutKind};
@@ -83,6 +85,36 @@ impl ExhaustedCause {
     }
 }
 
+/// Which strategy rejected an attempt.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RejectedBy {
+    /// The circuit breaker, open or probing.
+    Breaker,
+}
+
+impl RejectedBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Breaker => "breaker",
+        }
+    }
+}
+
+/// Where a circuit stands, as the breaker's gauge records it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BreakerState {
+    /// Attempts run.
+    Closed,
+    /// One attempt runs as a probe.
+    HalfOpen,
+    /// Attempts are rejected.
+    Open,
+}
+
 /// How a call through a pipeline ended, as the duration histogram's `outcome` names it.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +128,8 @@ pub enum CallOutcome {
     Permanent,
     /// A timeout ended the call.
     Timeout,
+    /// A strategy rejected the call's attempt.
+    Rejected,
 }
 
 impl CallOutcome {
@@ -105,6 +139,7 @@ impl CallOutcome {
             Self::Transient => "transient",
             Self::Permanent => "permanent",
             Self::Timeout => "timeout",
+            Self::Rejected => "rejected",
         }
     }
 }
@@ -133,6 +168,8 @@ pub struct ResilienceMetrics {
     retries: Counter<u64>,
     retries_exhausted: Counter<u64>,
     timeouts: Counter<u64>,
+    rejections: Counter<u64>,
+    breaker_state: Gauge<u64>,
     call_duration: Histogram<f64>,
 }
 
@@ -164,6 +201,29 @@ impl ResilienceMetrics {
             .add(1, &[pipeline.clone(), KeyValue::new("kind", kind)]);
     }
 
+    /// Counts one attempt a strategy rejected.
+    pub fn rejected(&self, pipeline: &KeyValue, strategy: RejectedBy) {
+        self.rejections.add(
+            1,
+            &[
+                pipeline.clone(),
+                KeyValue::new("strategy", strategy.as_str()),
+            ],
+        );
+    }
+
+    /// Records where a circuit stands now.
+    pub fn breaker_changed(&self, pipeline: &KeyValue, state: BreakerState) {
+        let value = match state {
+            BreakerState::Closed => 0,
+            BreakerState::HalfOpen => 1,
+            BreakerState::Open => 2,
+        };
+
+        self.breaker_state
+            .record(value, std::slice::from_ref(pipeline));
+    }
+
     /// Records how long one `execute` took, and how it ended.
     pub fn called(&self, pipeline: &KeyValue, duration: Duration, outcome: CallOutcome) {
         self.call_duration.record(
@@ -190,6 +250,14 @@ pub static METRICS: LazyLock<ResilienceMetrics> = LazyLock::new(|| {
         timeouts: meter
             .u64_counter("sisa.resilience.timeouts")
             .with_description("Timeouts that elapsed")
+            .build(),
+        rejections: meter
+            .u64_counter("sisa.resilience.rejections")
+            .with_description("Attempts a strategy rejected without running the operation")
+            .build(),
+        breaker_state: meter
+            .u64_gauge("sisa.resilience.breaker.state")
+            .with_description("Where a circuit stands: 0 closed, 1 half-open, 2 open")
             .build(),
         call_duration: meter
             .f64_histogram("sisa.resilience.call.duration")

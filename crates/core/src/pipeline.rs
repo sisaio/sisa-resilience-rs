@@ -11,7 +11,8 @@ use tracing::Instrument;
 
 use crate::{
     Attempt, Classify, Outcome, PipelineSettings, ResilienceError, SettingsError, TimeoutKind,
-    metrics::{self, CallOutcome, ExhaustedCause, METRICS, RetryReason},
+    breaker::CircuitBreaker,
+    metrics::{self, CallOutcome, ExhaustedCause, METRICS, RejectedBy, RetryReason},
     retry::{self, RetryBudget},
 };
 
@@ -24,6 +25,20 @@ fn budget_for(settings: &PipelineSettings) -> Arc<RetryBudget> {
     Arc::new(RetryBudget::new(ratio))
 }
 
+/// The circuit breaker for `settings`, when they turn it on.
+fn breaker_for(
+    settings: &PipelineSettings,
+    name: &Arc<str>,
+    attribute: &KeyValue,
+) -> Option<Arc<CircuitBreaker>> {
+    let breaker = settings.circuit_breaker.clone()?;
+    Some(Arc::new(CircuitBreaker::new(
+        breaker,
+        Arc::clone(name),
+        attribute.clone(),
+    )))
+}
+
 /// A named set of strategies that every call to one dependency goes through. Build one per
 /// dependency when the service starts, and clone it to share it: every clone shares the same
 /// state, such as the retry budget, so every call to the dependency counts against it.
@@ -34,7 +49,9 @@ fn budget_for(settings: &PipelineSettings) -> Arc<RetryBudget> {
 /// 1. The total timeout (`total_timeout_ms`): the whole call, every attempt and wait included.
 /// 2. Retry (`retry`): another attempt after an attempt fails transiently or runs past its
 ///    timeout, while attempts, the retry budget and the total timeout allow.
-/// 3. The attempt timeout (`attempt_timeout_ms`): one attempt.
+/// 3. The circuit breaker (`circuit_breaker`): rejects the attempt while too many recent ones
+///    failed, ending the call with [`ResilienceError::CircuitOpen`].
+/// 4. The attempt timeout (`attempt_timeout_ms`): one attempt.
 ///
 /// `C` decides what each result means, through [`Classify`].
 ///
@@ -68,6 +85,7 @@ pub struct Pipeline<C> {
     settings: PipelineSettings,
     classify: Arc<C>,
     budget: Arc<RetryBudget>,
+    breaker: Option<Arc<CircuitBreaker>>,
 }
 
 impl<C> Pipeline<C> {
@@ -86,21 +104,24 @@ impl<C> Pipeline<C> {
         LazyLock::force(&METRICS);
 
         let settings = PipelineSettings::default();
+        let attribute = metrics::pipeline_attribute(&name);
         Ok(Self {
-            attribute: metrics::pipeline_attribute(&name),
-            name,
             budget: budget_for(&settings),
+            breaker: breaker_for(&settings, &name, &attribute),
+            attribute,
+            name,
             settings,
             classify: Arc::new(classify),
         })
     }
 
     /// The pipeline with `settings` instead, once they pass
-    /// [`validate`](PipelineSettings::validate), and a new retry budget. Clones made before keep
-    /// the settings and the budget they had.
+    /// [`validate`](PipelineSettings::validate), and a new retry budget and circuit breaker.
+    /// Clones made before keep the settings, the budget and the breaker they had.
     pub fn with_settings(mut self, settings: PipelineSettings) -> Result<Self, SettingsError> {
         settings.validate()?;
         self.budget = budget_for(&settings);
+        self.breaker = breaker_for(&settings, &self.name, &self.attribute);
         self.settings = settings;
         Ok(self)
     }
@@ -122,6 +143,9 @@ impl<C> Pipeline<C> {
     /// attempt timeout, is tried again after a wait, at least as long as the `retry_after` it
     /// carries. No retry is made past `retry.max_attempts`, when the retry budget is spent, or when
     /// the wait would reach the total timeout; the call then returns the last attempt's result.
+    ///
+    /// While the circuit breaker is open, an attempt is rejected without running the operation,
+    /// and the call returns [`ResilienceError::CircuitOpen`] without retrying.
     ///
     /// A timeout drops the attempt's future, and a retry runs the operation again, so only wrap
     /// operations that can stop at any `.await` and run twice without harm, such as a read or an
@@ -160,6 +184,7 @@ impl<C> Pipeline<C> {
 
         let ended = match &result {
             Err(ResilienceError::Timeout { .. }) => CallOutcome::Timeout,
+            Err(ResilienceError::CircuitOpen) => CallOutcome::Rejected,
             _ => outcome.into(),
         };
         METRICS.called(&self.attribute, started.elapsed(), ended);
@@ -221,9 +246,10 @@ impl<C> Pipeline<C> {
         }
     }
 
-    /// Runs attempt `number` of `operation` under the attempt timeout, in its own debug span, and
-    /// returns its result with what it means. An attempt that runs past its timeout is transient:
-    /// the next one may be faster.
+    /// Runs attempt `number` of `operation` through the circuit breaker and under the attempt
+    /// timeout, in its own debug span, and returns its result with what it means. An attempt
+    /// that runs past its timeout is transient: the next one may be faster. A rejected attempt is
+    /// permanent, so the call ends with it.
     async fn attempt<T, E, F, Fut>(
         &self,
         operation: &mut F,
@@ -239,6 +265,16 @@ impl<C> Pipeline<C> {
             tracing::debug_span!("pipeline attempt", pipeline = %self.name, attempt = number);
 
         async {
+            let permit = match self.breaker.as_deref().map(CircuitBreaker::enter) {
+                Some(None) => {
+                    tracing::debug!("circuit open; attempt rejected");
+                    METRICS.rejected(&self.attribute, RejectedBy::Breaker);
+                    return (Err(ResilienceError::CircuitOpen), Outcome::Permanent);
+                }
+                Some(permit) => permit,
+                None => None,
+            };
+
             let attempt = Attempt::new(number, deadline);
             let result = match self.settings.attempt_timeout() {
                 Some(timeout) => match tokio::time::timeout(timeout, operation(attempt)).await {
@@ -246,6 +282,9 @@ impl<C> Pipeline<C> {
                     Err(_elapsed) => {
                         tracing::debug!("attempt timeout elapsed");
                         METRICS.timed_out(&self.attribute, TimeoutKind::Attempt);
+                        if let Some(permit) = permit {
+                            permit.record(true);
+                        }
                         return (
                             Err(ResilienceError::timeout(TimeoutKind::Attempt)),
                             Outcome::transient(None),
@@ -257,6 +296,9 @@ impl<C> Pipeline<C> {
 
             let outcome = self.classify.classify(&result);
             tracing::debug!(?outcome, "attempt finished");
+            if let Some(permit) = permit {
+                permit.record(matches!(outcome, Outcome::Transient { .. }));
+            }
 
             (result.map_err(ResilienceError::Inner), outcome)
         }
@@ -265,8 +307,8 @@ impl<C> Pipeline<C> {
     }
 }
 
-// Shares the name, the settings, the classifier and the retry budget; needs no `Clone` on the
-// classifier.
+// Shares the name, the settings, the classifier, the retry budget and the circuit breaker; needs
+// no `Clone` on the classifier.
 impl<C> Clone for Pipeline<C> {
     fn clone(&self) -> Self {
         Self {
@@ -275,6 +317,7 @@ impl<C> Clone for Pipeline<C> {
             settings: self.settings.clone(),
             classify: Arc::clone(&self.classify),
             budget: Arc::clone(&self.budget),
+            breaker: self.breaker.clone(),
         }
     }
 }
