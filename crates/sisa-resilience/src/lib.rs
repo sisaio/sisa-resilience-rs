@@ -1,6 +1,7 @@
 //! Resilience for Rust services. Build a [`Pipeline`] once per dependency when the service starts,
 //! clone it wherever that dependency is called, and run each call through it. A [`Classify`]
-//! decides what a result means, so a pipeline handles an HTTP 503 as well as an `Err`.
+//! decides what a result means, so a pipeline handles an HTTP 503 as well as an `Err`. With the
+//! `tower` feature, `tower::PipelineLayer` runs a tower service's requests through a pipeline.
 //!
 //! ```
 //! # #[tokio::main(flavor = "current_thread")]
@@ -26,3 +27,7 @@ pub use sisa_resilience_core::{
     Attempt, BulkheadSettings, CircuitBreakerSettings, Classify, Jitter, Outcome, Pipeline,
     PipelineSettings, ResilienceError, RetrySettings, SettingsError, TimeoutKind, settings,
 };
+
+/// Tower layers that run each request of a service through a pipeline.
+#[cfg(feature = "tower")]
+pub use sisa_resilience_tower as tower;

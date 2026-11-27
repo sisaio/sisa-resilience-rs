@@ -15,6 +15,7 @@ body:
       options:
         - sisa-resilience
         - sisa-resilience-core
+        - sisa-resilience-tower
         - Not sure
     validations:
       required: true

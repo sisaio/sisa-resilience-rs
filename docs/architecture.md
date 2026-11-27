@@ -24,13 +24,15 @@ each type does for users is in its Rust docs.
 ```mermaid
 flowchart TD
     facade[sisa-resilience] --> core[sisa-resilience-core]
+    facade -.->|tower feature| tower[sisa-resilience-tower] --> core
     testing[sisa-resilience-testing] -.->|tests only| core
 ```
 
 | Crate and its spec | Published | Main types | What it holds |
 | --- | --- | --- | --- |
-| [`sisa-resilience`](specs/facade.md) | Yes | Everything below that an application uses | Re-exports only; features add the adapter and classifier crates as they arrive |
+| [`sisa-resilience`](specs/facade.md) | Yes | Everything below that an application uses | Re-exports only; the `tower` feature adds the tower adapter, and the classifier crates follow |
 | [`sisa-resilience-core`](specs/core.md) | Yes | `Pipeline`, `PipelineSettings`, `CircuitBreakerSettings`, `BulkheadSettings`, `Classify`, `Outcome`, `Attempt`, `ResilienceError`, `SettingsError` | The pipeline, its settings and their limits, result classification, and the strategies |
+| [`sisa-resilience-tower`](specs/tower.md) | Yes | `PipelineLayer`, `PipelineService` | A tower `Layer` and `Service` that run each request through a pipeline; the only crate that depends on tower |
 | [`sisa-resilience-testing`](specs/testing.md) | No | `FakeDependency` | A dependency that answers from a script, for this workspace's tests |
 
 ## Strategy order
