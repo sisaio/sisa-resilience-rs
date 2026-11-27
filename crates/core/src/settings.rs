@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 
 use crate::SettingsError;
 
@@ -224,6 +225,63 @@ impl Default for CircuitBreakerSettings {
     }
 }
 
+/// How many attempts a pipeline's bulkhead lets run at once, and how many may wait for a turn.
+/// An attempt that finds every slot taken and the queue full is rejected at once. Build them from
+/// [`default`](Default::default) and set fields on it, or read them from the `bulkhead` table of
+/// a pipeline's settings:
+///
+/// ```toml
+/// [payments-api.bulkhead]
+/// max_concurrent = 100
+/// max_queued = 0
+/// ```
+///
+/// A queued attempt waits within its attempt timeout, so `attempt_timeout_ms` bounds the wait.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct BulkheadSettings {
+    /// How many attempts may run at once, across the pipeline's clones: 100 by default.
+    pub max_concurrent: u32,
+
+    /// How many attempts may wait for a slot when every one is taken: 0 by default, so an attempt
+    /// that finds none free is rejected at once.
+    pub max_queued: u32,
+}
+
+impl BulkheadSettings {
+    /// Fails on the first setting out of range, naming it.
+    fn validate(&self) -> Result<(), SettingsError> {
+        let most = usize::try_from(self.max_concurrent)
+            .is_ok_and(|max_concurrent| max_concurrent <= Semaphore::MAX_PERMITS);
+        match self.max_concurrent {
+            0 => Err(SettingsError::new(
+                "bulkhead.max_concurrent",
+                "is 0; use `None` for the bulkhead to turn it off",
+            )),
+            max_concurrent if !most => Err(SettingsError::new(
+                "bulkhead.max_concurrent",
+                format!(
+                    "is {max_concurrent}; the most a bulkhead holds is {}",
+                    Semaphore::MAX_PERMITS
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+// A starting point that caps a runaway dependency without queueing: tune it to the connections
+// or the concurrency the dependency is known to take.
+impl Default for BulkheadSettings {
+    fn default() -> Self {
+        Self {
+            max_concurrent: 100,
+            max_queued: 0,
+        }
+    }
+}
+
 /// A pipeline's settings. Build them from [`default`](Default::default) and set fields on it, or
 /// read them from a config file, where they sit under the pipeline's name:
 ///
@@ -257,6 +315,10 @@ pub struct PipelineSettings {
     /// When the circuit breaker stops letting attempts through: off (`None`) by default. Turn it
     /// on with [`CircuitBreakerSettings::default`] or a `circuit_breaker` table.
     pub circuit_breaker: Option<CircuitBreakerSettings>,
+
+    /// How many attempts may run at once: off (`None`) by default. Turn it on with
+    /// [`BulkheadSettings::default`] or a `bulkhead` table.
+    pub bulkhead: Option<BulkheadSettings>,
 }
 
 impl PipelineSettings {
@@ -278,6 +340,9 @@ impl PipelineSettings {
         }
         if let Some(breaker) = &self.circuit_breaker {
             breaker.validate()?;
+        }
+        if let Some(bulkhead) = &self.bulkhead {
+            bulkhead.validate()?;
         }
 
         let attempts = self.retry.as_ref().map_or(1, |retry| retry.max_attempts);
@@ -315,6 +380,7 @@ impl Default for PipelineSettings {
             attempt_timeout_ms: Some(8_000),
             retry: Some(RetrySettings::default()),
             circuit_breaker: None,
+            bulkhead: None,
         }
     }
 }
@@ -563,5 +629,31 @@ mod tests {
         let breaker = settings.circuit_breaker.unwrap();
         assert_eq!(breaker.min_attempts, 20);
         assert_eq!(breaker.break_ms, 30_000);
+    }
+
+    #[test]
+    fn zero_concurrent_attempts_are_rejected() {
+        let settings = PipelineSettings {
+            bulkhead: Some(BulkheadSettings {
+                max_concurrent: 0,
+                ..BulkheadSettings::default()
+            }),
+            ..PipelineSettings::default()
+        };
+
+        assert_eq!(
+            settings.validate().unwrap_err().field(),
+            "bulkhead.max_concurrent"
+        );
+    }
+
+    #[test]
+    fn bulkhead_settings_read_from_json_keep_unset_defaults() {
+        let settings: PipelineSettings =
+            serde_json::from_str(r#"{ "bulkhead": { "max_queued": 50 } }"#).unwrap();
+
+        let bulkhead = settings.bulkhead.unwrap();
+        assert_eq!(bulkhead.max_queued, 50);
+        assert_eq!(bulkhead.max_concurrent, 100);
     }
 }

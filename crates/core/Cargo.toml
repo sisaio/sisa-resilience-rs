@@ -21,8 +21,8 @@ thiserror = { workspace = true }
 # The settings' serialization traits.
 serde = { workspace = true }
 
-# The timers behind every timeout.
-tokio = { workspace = true }
+# The timers behind every timeout, and the semaphore behind the bulkhead.
+tokio = { workspace = true, features = ["sync"] }
 
 # The spans and debug events each call records, and the OpenTelemetry metrics API it counts
 # through.

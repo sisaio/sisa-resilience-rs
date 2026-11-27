@@ -43,6 +43,11 @@ pub enum ResilienceError<E> {
     /// and the call ended there.
     #[error("the circuit is open")]
     CircuitOpen,
+
+    /// Every bulkhead slot was taken and its queue full, so the attempt was rejected without
+    /// running the operation, and the call ended there.
+    #[error("the bulkhead is full")]
+    BulkheadFull,
 }
 
 impl<E> ResilienceError<E> {
@@ -50,7 +55,7 @@ impl<E> ResilienceError<E> {
     pub fn into_inner(self) -> Option<E> {
         match self {
             Self::Inner(error) => Some(error),
-            Self::Timeout { .. } | Self::CircuitOpen => None,
+            Self::Timeout { .. } | Self::CircuitOpen | Self::BulkheadFull => None,
         }
     }
 

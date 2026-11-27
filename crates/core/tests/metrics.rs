@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use opentelemetry::KeyValue;
 use sisa_resilience_core::{
-    CircuitBreakerSettings, Jitter, Outcome, Pipeline, PipelineSettings, RetrySettings,
+    BulkheadSettings, CircuitBreakerSettings, Jitter, Outcome, Pipeline, PipelineSettings,
+    RetrySettings,
 };
 use sisa_resilience_testing::{FakeDependency, Metrics};
 
@@ -91,6 +92,19 @@ async fn a_pipeline_counts_retries_timeouts_rejections_and_call_durations() {
             .await;
     }
 
+    // A bulkhead of one slot and no queue: of two calls at once, the second is rejected.
+    let mut bulkhead = BulkheadSettings::default();
+    bulkhead.max_concurrent = 1;
+    let mut capped = PipelineSettings::default();
+    capped.retry = None;
+    capped.bulkhead = Some(bulkhead);
+    let capped = pipeline.clone().with_settings(capped).unwrap();
+    let busy = FakeDependency::new().then(Duration::from_millis(100), Ok("Ada"));
+    let _both = tokio::join!(
+        capped.execute(async |_attempt| busy.call().await),
+        capped.execute(async |_attempt| busy.call().await),
+    );
+
     let attribute = |key, value| [KeyValue::new(key, value)];
 
     assert_eq!(
@@ -98,7 +112,7 @@ async fn a_pipeline_counts_retries_timeouts_rejections_and_call_durations() {
             "sisa.resilience.call.duration",
             &attribute("outcome", "success")
         ),
-        1
+        2
     );
     assert_eq!(
         metrics.value(
@@ -118,6 +132,13 @@ async fn a_pipeline_counts_retries_timeouts_rejections_and_call_durations() {
         metrics.value(
             "sisa.resilience.call.duration",
             &attribute("outcome", "rejected")
+        ),
+        2
+    );
+    assert_eq!(
+        metrics.value(
+            "sisa.resilience.rejections",
+            &attribute("strategy", "bulkhead")
         ),
         1
     );

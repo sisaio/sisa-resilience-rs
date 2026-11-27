@@ -16,11 +16,12 @@ classifiers for particular clients; those are crates of their own.
 | `PipelineSettings` | The settings, a `#[non_exhaustive]` serde struct with `validate` |
 | `RetrySettings` | The `retry` table: `max_attempts`, `base_delay_ms`, `max_delay_ms`, `jitter`, `budget_ratio` |
 | `CircuitBreakerSettings` | The `circuit_breaker` table: `failure_ratio`, `min_attempts`, `window_ms`, `break_ms` |
+| `BulkheadSettings` | The `bulkhead` table: `max_concurrent`, `max_queued` |
 | `Jitter` | How a retry's wait is spread: `Full` or `None`, `"full"` or `"none"` in config |
 | `Classify<T, E>` | What a result means; any `Fn(&Result<T, E>) -> Outcome` is one |
 | `Outcome` | `Success`, `Transient { retry_after }` or `Permanent` |
 | `Attempt` | What the operation knows: its number, from 1, and the time the call has left |
-| `ResilienceError<E>` | `Inner(E)`; `Timeout { kind }` with `TimeoutKind::Total` or `Attempt`; or `CircuitOpen` |
+| `ResilienceError<E>` | `Inner(E)`; `Timeout { kind }` with `TimeoutKind::Total` or `Attempt`; `CircuitOpen`; or `BulkheadFull` |
 | `SettingsError` | A name or setting out of range, with the field and the reason |
 | `metrics` | The metrics a pipeline records, listed in its module docs; its items are `#[doc(hidden)]` |
 | `settings::MAX_DURATION_MS` | The longest any duration setting may be: 365 days |
@@ -36,7 +37,10 @@ uses: `pipeline.execute(async |attempt| client.get(url).send().await)`.
    rejects it: the call returns `ResilienceError::CircuitOpen` without running the operation,
    counted in `sisa.resilience.rejections`.
 3. It runs attempt 1 of the operation, with that deadline in its `Attempt`, under
-   `attempt_timeout_ms` when it is set.
+   `attempt_timeout_ms` when it is set. When `bulkhead` is set, the attempt first takes a slot,
+   waiting in the queue under the same timeout; with the queue full, the call returns
+   `ResilienceError::BulkheadFull` without running the operation, counted in
+   `sisa.resilience.rejections`, and the breaker doesn't count it.
 4. It classifies the attempt's result and records a debug event with the outcome. An attempt
    timeout counts as transient. The breaker counts a transient outcome as a failure, and may
    open, as [Circuit breaker](../architecture.md#circuit-breaker) says.
@@ -56,7 +60,8 @@ The call runs in an info span `pipeline execute`, and each attempt in a debug sp
 Defaults: `total_timeout_ms` 30 000, `attempt_timeout_ms` 8 000, and `retry` on with
 `max_attempts` 3, `base_delay_ms` 100, `max_delay_ms` 5 000, `jitter` full and `budget_ratio`
 0.1. `circuit_breaker` is off; turned on, it defaults to `failure_ratio` 0.5, `min_attempts` 10,
-`window_ms` 30 000 and `break_ms` 30 000.
+`window_ms` 30 000 and `break_ms` 30 000. `bulkhead` is off; turned on, it defaults to
+`max_concurrent` 100 and `max_queued` 0.
 
 ## Guarantees and limits
 
@@ -68,7 +73,7 @@ constants rather than settings.
 
 | Type | Says |
 | --- | --- |
-| `ResilienceError<E>` | Returned by `execute`: the operation's own error, the timeout that stopped it, or the open circuit that rejected it |
+| `ResilienceError<E>` | Returned by `execute`: the operation's own error, the timeout that stopped it, or the open circuit or full bulkhead that rejected it |
 | `SettingsError` | Returned by `new` for an empty name, and by `with_settings` and `validate` for a setting out of range |
 
 ## Formats

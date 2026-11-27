@@ -12,6 +12,7 @@ use tracing::Instrument;
 use crate::{
     Attempt, Classify, Outcome, PipelineSettings, ResilienceError, SettingsError, TimeoutKind,
     breaker::CircuitBreaker,
+    bulkhead::Bulkhead,
     metrics::{self, CallOutcome, ExhaustedCause, METRICS, RejectedBy, RetryReason},
     retry::{self, RetryBudget},
 };
@@ -23,6 +24,14 @@ fn budget_for(settings: &PipelineSettings) -> Arc<RetryBudget> {
         .as_ref()
         .map_or(0.0, |retry| retry.budget_ratio);
     Arc::new(RetryBudget::new(ratio))
+}
+
+/// The bulkhead for `settings`, when they turn it on.
+fn bulkhead_for(settings: &PipelineSettings) -> Option<Arc<Bulkhead>> {
+    settings
+        .bulkhead
+        .as_ref()
+        .map(|bulkhead| Arc::new(Bulkhead::new(bulkhead)))
 }
 
 /// The circuit breaker for `settings`, when they turn it on.
@@ -41,7 +50,8 @@ fn breaker_for(
 
 /// A named set of strategies that every call to one dependency goes through. Build one per
 /// dependency when the service starts, and clone it to share it: every clone shares the same
-/// state, such as the retry budget, so every call to the dependency counts against it.
+/// state, such as the retry budget, the circuit breaker and the bulkhead, so every call to the
+/// dependency counts against it.
 ///
 /// The strategies always run in this order, outermost first, whatever order the settings list them
 /// in:
@@ -52,6 +62,8 @@ fn breaker_for(
 /// 3. The circuit breaker (`circuit_breaker`): rejects the attempt while too many recent ones
 ///    failed, ending the call with [`ResilienceError::CircuitOpen`].
 /// 4. The attempt timeout (`attempt_timeout_ms`): one attempt.
+/// 5. The bulkhead (`bulkhead`): caps the attempts in flight, rejecting one that finds every slot
+///    taken and its queue full with [`ResilienceError::BulkheadFull`].
 ///
 /// `C` decides what each result means, through [`Classify`].
 ///
@@ -86,6 +98,7 @@ pub struct Pipeline<C> {
     classify: Arc<C>,
     budget: Arc<RetryBudget>,
     breaker: Option<Arc<CircuitBreaker>>,
+    bulkhead: Option<Arc<Bulkhead>>,
 }
 
 impl<C> Pipeline<C> {
@@ -108,6 +121,7 @@ impl<C> Pipeline<C> {
         Ok(Self {
             budget: budget_for(&settings),
             breaker: breaker_for(&settings, &name, &attribute),
+            bulkhead: bulkhead_for(&settings),
             attribute,
             name,
             settings,
@@ -116,12 +130,13 @@ impl<C> Pipeline<C> {
     }
 
     /// The pipeline with `settings` instead, once they pass
-    /// [`validate`](PipelineSettings::validate), and a new retry budget and circuit breaker.
-    /// Clones made before keep the settings, the budget and the breaker they had.
+    /// [`validate`](PipelineSettings::validate), and a new retry budget, circuit breaker and
+    /// bulkhead. Clones made before keep the settings and the strategies' state they had.
     pub fn with_settings(mut self, settings: PipelineSettings) -> Result<Self, SettingsError> {
         settings.validate()?;
         self.budget = budget_for(&settings);
         self.breaker = breaker_for(&settings, &self.name, &self.attribute);
+        self.bulkhead = bulkhead_for(&settings);
         self.settings = settings;
         Ok(self)
     }
@@ -145,7 +160,8 @@ impl<C> Pipeline<C> {
     /// the wait would reach the total timeout; the call then returns the last attempt's result.
     ///
     /// While the circuit breaker is open, an attempt is rejected without running the operation,
-    /// and the call returns [`ResilienceError::CircuitOpen`] without retrying.
+    /// and the call returns [`ResilienceError::CircuitOpen`] without retrying. So is an attempt
+    /// that finds the bulkhead full, with [`ResilienceError::BulkheadFull`].
     ///
     /// A timeout drops the attempt's future, and a retry runs the operation again, so only wrap
     /// operations that can stop at any `.await` and run twice without harm, such as a read or an
@@ -184,7 +200,9 @@ impl<C> Pipeline<C> {
 
         let ended = match &result {
             Err(ResilienceError::Timeout { .. }) => CallOutcome::Timeout,
-            Err(ResilienceError::CircuitOpen) => CallOutcome::Rejected,
+            Err(ResilienceError::CircuitOpen | ResilienceError::BulkheadFull) => {
+                CallOutcome::Rejected
+            }
             _ => outcome.into(),
         };
         METRICS.called(&self.attribute, started.elapsed(), ended);
@@ -246,8 +264,8 @@ impl<C> Pipeline<C> {
         }
     }
 
-    /// Runs attempt `number` of `operation` through the circuit breaker and under the attempt
-    /// timeout, in its own debug span, and returns its result with what it means. An attempt
+    /// Runs attempt `number` of `operation` through the circuit breaker, under the attempt
+    /// timeout and through the bulkhead, in its own debug span, and returns its result with what it means. An attempt
     /// that runs past its timeout is transient: the next one may be faster. A rejected attempt is
     /// permanent, so the call ends with it.
     async fn attempt<T, E, F, Fut>(
@@ -275,10 +293,19 @@ impl<C> Pipeline<C> {
                 None => None,
             };
 
+            // The operation's result, or `None` when the bulkhead rejected the attempt.
             let attempt = Attempt::new(number, deadline);
-            let result = match self.settings.attempt_timeout() {
-                Some(timeout) => match tokio::time::timeout(timeout, operation(attempt)).await {
-                    Ok(result) => result,
+            let run = async {
+                let _slot = match &self.bulkhead {
+                    Some(bulkhead) => Some(bulkhead.enter().await?),
+                    None => None,
+                };
+                Some(operation(attempt).await)
+            };
+
+            let ran = match self.settings.attempt_timeout() {
+                Some(timeout) => match tokio::time::timeout(timeout, run).await {
+                    Ok(ran) => ran,
                     Err(_elapsed) => {
                         tracing::debug!("attempt timeout elapsed");
                         METRICS.timed_out(&self.attribute, TimeoutKind::Attempt);
@@ -291,7 +318,12 @@ impl<C> Pipeline<C> {
                         );
                     }
                 },
-                None => operation(attempt).await,
+                None => run.await,
+            };
+            let Some(result) = ran else {
+                tracing::debug!("bulkhead full; attempt rejected");
+                METRICS.rejected(&self.attribute, RejectedBy::Bulkhead);
+                return (Err(ResilienceError::BulkheadFull), Outcome::Permanent);
             };
 
             let outcome = self.classify.classify(&result);
@@ -307,8 +339,8 @@ impl<C> Pipeline<C> {
     }
 }
 
-// Shares the name, the settings, the classifier, the retry budget and the circuit breaker; needs
-// no `Clone` on the classifier.
+// Shares the name, the settings, the classifier and every strategy's state; needs no `Clone` on
+// the classifier.
 impl<C> Clone for Pipeline<C> {
     fn clone(&self) -> Self {
         Self {
@@ -318,6 +350,7 @@ impl<C> Clone for Pipeline<C> {
             classify: Arc::clone(&self.classify),
             budget: Arc::clone(&self.budget),
             breaker: self.breaker.clone(),
+            bulkhead: self.bulkhead.clone(),
         }
     }
 }

@@ -9,7 +9,7 @@
 //! | `sisa.resilience.retries` | counter | Attempts a pipeline started again, with `reason` `transient` for a result its classifier called transient or `timeout` for an attempt timeout |
 //! | `sisa.resilience.retries.exhausted` | counter | Calls that failed with retries left to want but none allowed, with `cause` `attempts` when `max_attempts` ran out, `budget` when the retry budget was empty, or `deadline` when the next attempt couldn't start before the total timeout |
 //! | `sisa.resilience.timeouts` | counter | Timeouts that elapsed, with `kind` `total` for the whole call or `attempt` for one attempt |
-//! | `sisa.resilience.rejections` | counter | Attempts a strategy rejected without running the operation, with `strategy` `breaker` for an open circuit |
+//! | `sisa.resilience.rejections` | counter | Attempts a strategy rejected without running the operation, with `strategy` `breaker` for an open circuit or `bulkhead` for a full bulkhead |
 //! | `sisa.resilience.breaker.state` | gauge | Where a pipeline's circuit stands: 0 closed, 1 half-open, 2 open; recorded when the breaker is built and on each change |
 //! | `sisa.resilience.call.duration` | histogram, seconds | How long each `execute` took, with `outcome`: `success`, `transient` or `permanent` as the classifier called the last attempt's result, `timeout` when a timeout ended the call, or `rejected` when a strategy rejected it |
 //!
@@ -92,12 +92,15 @@ impl ExhaustedCause {
 pub enum RejectedBy {
     /// The circuit breaker, open or probing.
     Breaker,
+    /// The bulkhead, with every slot taken and its queue full.
+    Bulkhead,
 }
 
 impl RejectedBy {
     fn as_str(self) -> &'static str {
         match self {
             Self::Breaker => "breaker",
+            Self::Bulkhead => "bulkhead",
         }
     }
 }
