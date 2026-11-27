@@ -1,5 +1,9 @@
 //! Test helpers shared by the Sisa Resilience crates. Not published.
 
+mod metrics;
+
+pub use metrics::Metrics;
+
 use std::{
     collections::VecDeque,
     sync::{

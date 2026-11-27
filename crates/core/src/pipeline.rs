@@ -1,11 +1,17 @@
 //! The pipeline: a named set of strategies that every call to one dependency goes through.
 
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{Arc, LazyLock},
+};
 
+use opentelemetry::KeyValue;
 use tokio::time::Instant;
+use tracing::Instrument;
 
 use crate::{
     Attempt, Classify, Outcome, PipelineSettings, ResilienceError, SettingsError, TimeoutKind,
+    metrics::{self, CallOutcome, ExhaustedCause, METRICS, RetryReason},
     retry::{self, RetryBudget},
 };
 
@@ -57,6 +63,8 @@ fn budget_for(settings: &PipelineSettings) -> Arc<RetryBudget> {
 /// ```
 pub struct Pipeline<C> {
     name: Arc<str>,
+    /// The `pipeline` attribute every metric carries, built once from the name.
+    attribute: KeyValue,
     settings: PipelineSettings,
     classify: Arc<C>,
     budget: Arc<RetryBudget>,
@@ -66,14 +74,21 @@ impl<C> Pipeline<C> {
     /// A pipeline named `name` with the default settings. The name tells pipelines apart in
     /// metrics and traces, so keep names a fixed set, one per dependency, such as `payments-api`.
     /// Fails when `name` is empty.
+    ///
+    /// The first pipeline built creates the metric instruments, from the OpenTelemetry meter
+    /// provider installed then, so install it first.
     pub fn new(name: &str, classify: C) -> Result<Self, SettingsError> {
         if name.is_empty() {
             return Err(SettingsError::new("name", "is empty"));
         }
 
+        let name: Arc<str> = name.into();
+        LazyLock::force(&METRICS);
+
         let settings = PipelineSettings::default();
         Ok(Self {
-            name: name.into(),
+            attribute: metrics::pipeline_attribute(&name),
+            name,
             budget: budget_for(&settings),
             settings,
             classify: Arc::new(classify),
@@ -111,43 +126,64 @@ impl<C> Pipeline<C> {
     /// A timeout drops the attempt's future, and a retry runs the operation again, so only wrap
     /// operations that can stop at any `.await` and run twice without harm, such as a read or an
     /// idempotent write.
+    #[tracing::instrument(
+        name = "pipeline execute",
+        skip_all,
+        fields(pipeline = %self.name, otel.status_code = tracing::field::Empty)
+    )]
     pub async fn execute<T, E, F, Fut>(&self, mut operation: F) -> Result<T, ResilienceError<E>>
     where
         C: Classify<T, E>,
         F: FnMut(Attempt) -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
+        let started = Instant::now();
         let deadline = self
             .settings
             .total_timeout()
-            .map(|timeout| Instant::now() + timeout);
+            .map(|timeout| started + timeout);
         let attempts = self.attempts(&mut operation, deadline);
 
-        let Some(deadline) = deadline else {
-            return attempts.await;
+        let (result, outcome) = match deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, attempts)
+                .await
+                .unwrap_or_else(|_elapsed| {
+                    tracing::debug!("total timeout elapsed");
+                    METRICS.timed_out(&self.attribute, TimeoutKind::Total);
+                    (
+                        Err(ResilienceError::timeout(TimeoutKind::Total)),
+                        Outcome::transient(None),
+                    )
+                }),
+            None => attempts.await,
         };
-        tokio::time::timeout_at(deadline, attempts)
-            .await
-            .unwrap_or_else(|_elapsed| {
-                tracing::debug!(pipeline = %self.name, "total timeout elapsed");
-                Err(ResilienceError::timeout(TimeoutKind::Total))
-            })
+
+        let ended = match &result {
+            Err(ResilienceError::Timeout { .. }) => CallOutcome::Timeout,
+            _ => outcome.into(),
+        };
+        METRICS.called(&self.attribute, started.elapsed(), ended);
+        if result.is_err() {
+            tracing::Span::current().record("otel.status_code", "ERROR");
+        }
+
+        result
     }
 
     /// Runs the attempts of `operation`, retrying while the retry settings, the budget and
-    /// `deadline` allow, and returns the last attempt's result.
+    /// `deadline` allow, and returns the last attempt's result with what it means.
     async fn attempts<T, E, F, Fut>(
         &self,
         operation: &mut F,
         deadline: Option<Instant>,
-    ) -> Result<T, ResilienceError<E>>
+    ) -> (Result<T, ResilienceError<E>>, Outcome)
     where
         C: Classify<T, E>,
         F: FnMut(Attempt) -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
         let Some(settings) = &self.settings.retry else {
-            return self.attempt(operation, 1, deadline).await.0;
+            return self.attempt(operation, 1, deadline).await;
         };
         self.budget.deposit();
 
@@ -155,33 +191,39 @@ impl<C> Pipeline<C> {
         loop {
             let (result, outcome) = self.attempt(operation, number, deadline).await;
             let Outcome::Transient { retry_after, .. } = outcome else {
-                return result;
+                return (result, outcome);
             };
 
             let wait = retry::delay(settings, number, retry_after);
             let stop = if number >= settings.max_attempts {
-                Some("attempts")
+                Some(ExhaustedCause::Attempts)
             } else if deadline.is_some_and(|deadline| Instant::now() + wait >= deadline) {
-                Some("deadline")
+                Some(ExhaustedCause::Deadline)
             } else if !self.budget.withdraw() {
-                Some("budget")
+                Some(ExhaustedCause::Budget)
             } else {
                 None
             };
             if let Some(cause) = stop {
-                tracing::debug!(pipeline = %self.name, attempt = number, cause, "retries stopped");
-                return result;
+                tracing::debug!(pipeline = %self.name, attempt = number, ?cause, "retries stopped");
+                METRICS.exhausted(&self.attribute, cause);
+                return (result, outcome);
             }
 
+            let reason = match result {
+                Err(ResilienceError::Timeout { .. }) => RetryReason::Timeout,
+                _ => RetryReason::Transient,
+            };
             tracing::debug!(pipeline = %self.name, attempt = number, ?wait, "retrying");
+            METRICS.retried(&self.attribute, reason);
             tokio::time::sleep(wait).await;
             number += 1;
         }
     }
 
-    /// Runs attempt `number` of `operation` under the attempt timeout, and returns its result with
-    /// what it means. An attempt that runs past its timeout is transient: the next one may be
-    /// faster.
+    /// Runs attempt `number` of `operation` under the attempt timeout, in its own debug span, and
+    /// returns its result with what it means. An attempt that runs past its timeout is transient:
+    /// the next one may be faster.
     async fn attempt<T, E, F, Fut>(
         &self,
         operation: &mut F,
@@ -193,25 +235,33 @@ impl<C> Pipeline<C> {
         F: FnMut(Attempt) -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
-        let attempt = Attempt::new(number, deadline);
-        let result = match self.settings.attempt_timeout() {
-            Some(timeout) => match tokio::time::timeout(timeout, operation(attempt)).await {
-                Ok(result) => result,
-                Err(_elapsed) => {
-                    tracing::debug!(pipeline = %self.name, attempt = number, "attempt timeout elapsed");
-                    return (
-                        Err(ResilienceError::timeout(TimeoutKind::Attempt)),
-                        Outcome::transient(None),
-                    );
-                }
-            },
-            None => operation(attempt).await,
-        };
+        let span =
+            tracing::debug_span!("pipeline attempt", pipeline = %self.name, attempt = number);
 
-        let outcome = self.classify.classify(&result);
-        tracing::debug!(pipeline = %self.name, attempt = number, ?outcome, "attempt finished");
+        async {
+            let attempt = Attempt::new(number, deadline);
+            let result = match self.settings.attempt_timeout() {
+                Some(timeout) => match tokio::time::timeout(timeout, operation(attempt)).await {
+                    Ok(result) => result,
+                    Err(_elapsed) => {
+                        tracing::debug!("attempt timeout elapsed");
+                        METRICS.timed_out(&self.attribute, TimeoutKind::Attempt);
+                        return (
+                            Err(ResilienceError::timeout(TimeoutKind::Attempt)),
+                            Outcome::transient(None),
+                        );
+                    }
+                },
+                None => operation(attempt).await,
+            };
 
-        (result.map_err(ResilienceError::Inner), outcome)
+            let outcome = self.classify.classify(&result);
+            tracing::debug!(?outcome, "attempt finished");
+
+            (result.map_err(ResilienceError::Inner), outcome)
+        }
+        .instrument(span)
+        .await
     }
 }
 
@@ -221,6 +271,7 @@ impl<C> Clone for Pipeline<C> {
     fn clone(&self) -> Self {
         Self {
             name: Arc::clone(&self.name),
+            attribute: self.attribute.clone(),
             settings: self.settings.clone(),
             classify: Arc::clone(&self.classify),
             budget: Arc::clone(&self.budget),

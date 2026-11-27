@@ -21,6 +21,7 @@ classifiers for particular clients; those are crates of their own.
 | `Attempt` | What the operation knows: its number, from 1, and the time the call has left |
 | `ResilienceError<E>` | `Inner(E)`, or `Timeout { kind }` with `TimeoutKind::Total` or `Attempt` |
 | `SettingsError` | A name or setting out of range, with the field and the reason |
+| `metrics` | The metrics a pipeline records, listed in its module docs; its items are `#[doc(hidden)]` |
 | `settings::MAX_DURATION_MS` | The longest any duration setting may be: 365 days |
 
 `execute` takes an `FnMut(Attempt) -> Future`, such as an async closure that borrows what it
@@ -36,9 +37,16 @@ uses: `pipeline.execute(async |attempt| client.get(url).send().await)`.
    timeout counts as transient.
 4. On a transient outcome, it retries as [Retry](../architecture.md#retry) says: it waits the
    jittered backoff, or the outcome's `retry_after` when longer, and runs the next attempt, while
-   `max_attempts`, the deadline and the budget allow.
+   `max_attempts`, the deadline and the budget allow. Each retry counts in
+   `sisa.resilience.retries`, and a stop with retries still wanted in
+   `sisa.resilience.retries.exhausted`.
 5. It returns the last attempt's result, its error as `ResilienceError::Inner`; or, when a timeout
-   elapses first, drops the attempt and returns `ResilienceError::Timeout` naming the timeout.
+   elapses first, drops the attempt, counts it in `sisa.resilience.timeouts`, and returns
+   `ResilienceError::Timeout` naming the timeout.
+6. It records the call's duration and how it ended in `sisa.resilience.call.duration`.
+
+The call runs in an info span `pipeline execute`, and each attempt in a debug span
+`pipeline attempt`; [observability.md](../observability.md) lists them with the metrics.
 
 Defaults: `total_timeout_ms` 30 000, `attempt_timeout_ms` 8 000, and `retry` on with
 `max_attempts` 3, `base_delay_ms` 100, `max_delay_ms` 5 000, `jitter` full and `budget_ratio`
