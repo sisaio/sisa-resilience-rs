@@ -4,17 +4,31 @@ use std::{fmt, sync::Arc};
 
 use tokio::time::Instant;
 
-use crate::{Attempt, Classify, PipelineSettings, ResilienceError, SettingsError, TimeoutKind};
+use crate::{
+    Attempt, Classify, Outcome, PipelineSettings, ResilienceError, SettingsError, TimeoutKind,
+    retry::{self, RetryBudget},
+};
+
+/// The retry budget for `settings`; a pipeline that doesn't retry never touches it.
+fn budget_for(settings: &PipelineSettings) -> Arc<RetryBudget> {
+    let ratio = settings
+        .retry
+        .as_ref()
+        .map_or(0.0, |retry| retry.budget_ratio);
+    Arc::new(RetryBudget::new(ratio))
+}
 
 /// A named set of strategies that every call to one dependency goes through. Build one per
 /// dependency when the service starts, and clone it to share it: every clone shares the same
-/// state, so later strategies such as a circuit breaker see every call.
+/// state, such as the retry budget, so every call to the dependency counts against it.
 ///
 /// The strategies always run in this order, outermost first, whatever order the settings list them
 /// in:
 ///
-/// 1. The total timeout (`total_timeout_ms`): the whole call, every attempt included.
-/// 2. The attempt timeout (`attempt_timeout_ms`): one attempt.
+/// 1. The total timeout (`total_timeout_ms`): the whole call, every attempt and wait included.
+/// 2. Retry (`retry`): another attempt after an attempt fails transiently or runs past its
+///    timeout, while attempts, the retry budget and the total timeout allow.
+/// 3. The attempt timeout (`attempt_timeout_ms`): one attempt.
 ///
 /// `C` decides what each result means, through [`Classify`].
 ///
@@ -45,6 +59,7 @@ pub struct Pipeline<C> {
     name: Arc<str>,
     settings: PipelineSettings,
     classify: Arc<C>,
+    budget: Arc<RetryBudget>,
 }
 
 impl<C> Pipeline<C> {
@@ -56,17 +71,21 @@ impl<C> Pipeline<C> {
             return Err(SettingsError::new("name", "is empty"));
         }
 
+        let settings = PipelineSettings::default();
         Ok(Self {
             name: name.into(),
-            settings: PipelineSettings::default(),
+            budget: budget_for(&settings),
+            settings,
             classify: Arc::new(classify),
         })
     }
 
     /// The pipeline with `settings` instead, once they pass
-    /// [`validate`](PipelineSettings::validate). Clones made before keep the settings they had.
+    /// [`validate`](PipelineSettings::validate), and a new retry budget. Clones made before keep
+    /// the settings and the budget they had.
     pub fn with_settings(mut self, settings: PipelineSettings) -> Result<Self, SettingsError> {
         settings.validate()?;
+        self.budget = budget_for(&settings);
         self.settings = settings;
         Ok(self)
     }
@@ -84,8 +103,14 @@ impl<C> Pipeline<C> {
     /// Runs `operation` through the strategies and returns what its last attempt returned, or why a
     /// strategy stopped it. The operation gets the [`Attempt`] it runs as.
     ///
-    /// A timeout drops the attempt's future, so only wrap operations that can stop at any `.await`
-    /// without harm, such as a read or an idempotent write.
+    /// An attempt whose result the classifier calls [`Outcome::Transient`], or that runs past the
+    /// attempt timeout, is tried again after a wait, at least as long as the `retry_after` it
+    /// carries. No retry is made past `retry.max_attempts`, when the retry budget is spent, or when
+    /// the wait would reach the total timeout; the call then returns the last attempt's result.
+    ///
+    /// A timeout drops the attempt's future, and a retry runs the operation again, so only wrap
+    /// operations that can stop at any `.await` and run twice without harm, such as a read or an
+    /// idempotent write.
     pub async fn execute<T, E, F, Fut>(&self, mut operation: F) -> Result<T, ResilienceError<E>>
     where
         C: Classify<T, E>,
@@ -96,7 +121,7 @@ impl<C> Pipeline<C> {
             .settings
             .total_timeout()
             .map(|timeout| Instant::now() + timeout);
-        let attempts = self.attempt(&mut operation, 1, deadline);
+        let attempts = self.attempts(&mut operation, deadline);
 
         let Some(deadline) = deadline else {
             return attempts.await;
@@ -109,13 +134,60 @@ impl<C> Pipeline<C> {
             })
     }
 
-    /// Runs attempt `number` of `operation` under the attempt timeout, and classifies its result.
+    /// Runs the attempts of `operation`, retrying while the retry settings, the budget and
+    /// `deadline` allow, and returns the last attempt's result.
+    async fn attempts<T, E, F, Fut>(
+        &self,
+        operation: &mut F,
+        deadline: Option<Instant>,
+    ) -> Result<T, ResilienceError<E>>
+    where
+        C: Classify<T, E>,
+        F: FnMut(Attempt) -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let Some(settings) = &self.settings.retry else {
+            return self.attempt(operation, 1, deadline).await.0;
+        };
+        self.budget.deposit();
+
+        let mut number = 1;
+        loop {
+            let (result, outcome) = self.attempt(operation, number, deadline).await;
+            let Outcome::Transient { retry_after, .. } = outcome else {
+                return result;
+            };
+
+            let wait = retry::delay(settings, number, retry_after);
+            let stop = if number >= settings.max_attempts {
+                Some("attempts")
+            } else if deadline.is_some_and(|deadline| Instant::now() + wait >= deadline) {
+                Some("deadline")
+            } else if !self.budget.withdraw() {
+                Some("budget")
+            } else {
+                None
+            };
+            if let Some(cause) = stop {
+                tracing::debug!(pipeline = %self.name, attempt = number, cause, "retries stopped");
+                return result;
+            }
+
+            tracing::debug!(pipeline = %self.name, attempt = number, ?wait, "retrying");
+            tokio::time::sleep(wait).await;
+            number += 1;
+        }
+    }
+
+    /// Runs attempt `number` of `operation` under the attempt timeout, and returns its result with
+    /// what it means. An attempt that runs past its timeout is transient: the next one may be
+    /// faster.
     async fn attempt<T, E, F, Fut>(
         &self,
         operation: &mut F,
         number: u32,
         deadline: Option<Instant>,
-    ) -> Result<T, ResilienceError<E>>
+    ) -> (Result<T, ResilienceError<E>>, Outcome)
     where
         C: Classify<T, E>,
         F: FnMut(Attempt) -> Fut,
@@ -127,7 +199,10 @@ impl<C> Pipeline<C> {
                 Ok(result) => result,
                 Err(_elapsed) => {
                     tracing::debug!(pipeline = %self.name, attempt = number, "attempt timeout elapsed");
-                    return Err(ResilienceError::timeout(TimeoutKind::Attempt));
+                    return (
+                        Err(ResilienceError::timeout(TimeoutKind::Attempt)),
+                        Outcome::transient(None),
+                    );
                 }
             },
             None => operation(attempt).await,
@@ -136,17 +211,19 @@ impl<C> Pipeline<C> {
         let outcome = self.classify.classify(&result);
         tracing::debug!(pipeline = %self.name, attempt = number, ?outcome, "attempt finished");
 
-        result.map_err(ResilienceError::Inner)
+        (result.map_err(ResilienceError::Inner), outcome)
     }
 }
 
-// Shares the name, the settings and the classifier; needs no `Clone` on the classifier.
+// Shares the name, the settings, the classifier and the retry budget; needs no `Clone` on the
+// classifier.
 impl<C> Clone for Pipeline<C> {
     fn clone(&self) -> Self {
         Self {
             name: Arc::clone(&self.name),
             settings: self.settings.clone(),
             classify: Arc::clone(&self.classify),
+            budget: Arc::clone(&self.budget),
         }
     }
 }
