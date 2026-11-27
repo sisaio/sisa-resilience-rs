@@ -35,6 +35,7 @@ todo = "warn"
 [workspace.dependencies]
 # The library crates, at the coordinated version.
 sisa-resilience-core = { path = "crates/core", version = "0.1.0" }
+sisa-resilience-tower = { path = "crates/tower", version = "0.1.0" }
 
 # Timers, deadlines and the tasks a pipeline races against them.
 tokio = { version = "1.53.3", features = ["time", "macros"] }
@@ -43,6 +44,10 @@ tracing = { version = "0.1.44" }
 # The OpenTelemetry metrics API: pipelines count through it, and the application installs the SDK.
 opentelemetry = { version = "0.33.1", default-features = false, features = ["metrics"] }
 opentelemetry_sdk = { version = "0.33.1" }
+
+# The `Layer` and `Service` traits the tower adapter implements; no default features, so none of
+# tower's own middleware comes with it.
+tower = { version = "0.5.3", default-features = false }
 
 # Error types: the mechanical `Display` and `Error` implementations.
 thiserror = { version = "2.0.21" }

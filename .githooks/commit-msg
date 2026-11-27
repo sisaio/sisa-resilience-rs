@@ -7,7 +7,7 @@ set -eu
 
 TYPES='feat|fix|perf|refactor|docs|test|build|ci|chore|revert|security'
 # This repository's scopes: its crates, then the three every repository has.
-SCOPES='core|testing|facade|deps|docs|release'
+SCOPES='core|tower|testing|facade|deps|docs|release'
 
 subject=$(grep -v '^#' "$1" | grep -m 1 . || true)
 

@@ -1,0 +1,27 @@
+[package]
+name = "sisa-resilience-tower"
+description = "Tower layers that run each request of a service through a Sisa Resilience pipeline"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["resilience", "tower", "retry", "circuit-breaker", "async"]
+categories = ["asynchronous", "network-programming"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The pipeline each request runs through.
+sisa-resilience-core = { workspace = true }
+
+# The `Layer` and `Service` traits, and nothing else of tower.
+tower = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "test-util"] }
+tower = { workspace = true, features = ["util"] }
+sisa-resilience-testing = { workspace = true }

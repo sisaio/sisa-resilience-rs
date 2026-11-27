@@ -45,7 +45,9 @@ that is out of range.
 
 Everything comes from one crate, `sisa-resilience`. Each part is also its own crate:
 [core](https://github.com/sisaio/sisa-resilience-rs/tree/main/crates/core) holds the pipeline, its
-settings and the strategies.
+settings and the strategies, and
+[tower](https://github.com/sisaio/sisa-resilience-rs/tree/main/crates/tower), behind the facade's
+`tower` feature, runs a tower service's requests through a pipeline.
 
 ## Docs
 

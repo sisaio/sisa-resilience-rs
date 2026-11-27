@@ -25,4 +25,4 @@ changelog_update = true
 changelog_path = "./CHANGELOG.md"
 # The tag release.yml makes, which the changelog's compare links point at.
 git_tag_name = "v{{ version }}"
-changelog_include = ["sisa-resilience"]
+changelog_include = ["sisa-resilience-tower", "sisa-resilience"]

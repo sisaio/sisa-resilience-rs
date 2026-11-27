@@ -8,6 +8,7 @@ errors, and formats.
 | --- | --- | --- |
 | `sisa-resilience` | [facade.md](facade.md) | The re-exports and the features |
 | `sisa-resilience-core` | [core.md](core.md) | The pipeline, its settings, result classification and the strategies |
+| `sisa-resilience-tower` | [tower.md](tower.md) | The tower layer and service over a pipeline |
 | `sisa-resilience-testing` | [testing.md](testing.md) | The test helpers; not published |
 
 What spans the crates is one level up: how they fit, the strategy order, the guarantees and the
