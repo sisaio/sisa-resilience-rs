@@ -1,0 +1,17 @@
+[package]
+name = "quickstart"
+description = "Pipelines calling a flaky dependency, by closure and through tower"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+sisa-resilience = { workspace = true, features = ["tower"] }
+
+tokio = { workspace = true, features = ["rt"] }
+tower = { workspace = true, features = ["util"] }

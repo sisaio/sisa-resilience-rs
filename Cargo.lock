@@ -192,6 +192,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quickstart"
+version = "0.0.0"
+dependencies = [
+ "sisa-resilience",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"

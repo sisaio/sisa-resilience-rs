@@ -26,6 +26,7 @@ flowchart TD
     facade[sisa-resilience] --> core[sisa-resilience-core]
     facade -.->|tower feature| tower[sisa-resilience-tower] --> core
     testing[sisa-resilience-testing] -.->|tests only| core
+    examples[quickstart example] --> facade
 ```
 
 | Crate and its spec | Published | Main types | What it holds |
@@ -34,6 +35,7 @@ flowchart TD
 | [`sisa-resilience-core`](specs/core.md) | Yes | `Pipeline`, `PipelineSettings`, `CircuitBreakerSettings`, `BulkheadSettings`, `Classify`, `Outcome`, `Attempt`, `ResilienceError`, `SettingsError` | The pipeline, its settings and their limits, result classification, and the strategies |
 | [`sisa-resilience-tower`](specs/tower.md) | Yes | `PipelineLayer`, `PipelineService` | A tower `Layer` and `Service` that run each request through a pipeline; the only crate that depends on tower |
 | [`sisa-resilience-testing`](specs/testing.md) | No | `FakeDependency` | A dependency that answers from a script, for this workspace's tests |
+| [`quickstart`](../examples/quickstart) | No | | Runnable examples: a pipeline calling a flaky dependency, and the same through `PipelineLayer` |
 
 ## Strategy order
 
