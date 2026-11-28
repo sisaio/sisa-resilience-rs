@@ -24,6 +24,26 @@ let payments = Pipeline::new("payments-api", classify)?.with_settings(settings)?
 let status = payments.execute(async |attempt| call(attempt).await).await?;
 ```
 
+## Quick start
+
+The crates aren't on crates.io yet: depend on the repository, pinned to a release tag.
+
+```toml
+[dependencies]
+sisa-resilience = { git = "https://github.com/sisaio/sisa-resilience-rs", tag = "v0.2.0" }
+# With the tower layer:
+# sisa-resilience = { git = "https://github.com/sisaio/sisa-resilience-rs", tag = "v0.2.0", features = ["tower"] }
+```
+
+- The repository is private for now, so Cargo needs a git login that can read it: set
+  `net.git-fetch-with-cli = true` under `[net]` in `.cargo/config.toml`, and Cargo fetches with
+  your own `git`, through SSH or a credential helper such as `gh auth setup-git`. CI that builds
+  your service needs a token that can read the repository too.
+- Pipelines record metrics through `opentelemetry` 0.33. If your service sets up OpenTelemetry
+  itself, use the same 0.33 release, or the pipelines record into a provider nobody installed;
+  [observability](docs/observability.md) says why.
+- The minimum supported Rust is 1.89.
+
 ## What it does
 
 | Strategy | Setting | Default | Since |
