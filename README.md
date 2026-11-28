@@ -49,6 +49,16 @@ settings and the strategies, and
 [tower](https://github.com/sisaio/sisa-resilience-rs/tree/main/crates/tower), behind the facade's
 `tower` feature, runs a tower service's requests through a pipeline.
 
+## Examples
+
+[examples/quickstart](examples/quickstart) calls a flaky dependency through a pipeline and shows
+each strategy at work, then does the same through the tower layer:
+
+```sh
+cargo run -p quickstart --bin pipeline
+cargo run -p quickstart --bin tower
+```
+
 ## Docs
 
 The [docs](docs/README.md) explain how the library works, [CONTRIBUTING.md](CONTRIBUTING.md) the
