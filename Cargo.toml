@@ -4,7 +4,7 @@ members = ["crates/*", "examples/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Sang Au <auvansang@outlook.com>"]
 edition = "2024"
 rust-version = "1.89"
@@ -34,9 +34,9 @@ todo = "warn"
 
 [workspace.dependencies]
 # The library crates, at the coordinated version.
-sisa-resilience-core = { path = "crates/core", version = "0.1.0" }
-sisa-resilience-tower = { path = "crates/tower", version = "0.1.0" }
-sisa-resilience = { path = "crates/sisa-resilience", version = "0.1.0" }
+sisa-resilience-core = { path = "crates/core", version = "0.2.0" }
+sisa-resilience-tower = { path = "crates/tower", version = "0.2.0" }
+sisa-resilience = { path = "crates/sisa-resilience", version = "0.2.0" }
 
 # Timers, deadlines and the tasks a pipeline races against them.
 tokio = { version = "1.53.3", features = ["time", "macros"] }
