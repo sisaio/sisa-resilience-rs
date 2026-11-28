@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "sisa-resilience"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sisa-resilience-core",
  "sisa-resilience-tower",
@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "sisa-resilience-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "opentelemetry",
  "serde",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "sisa-resilience-testing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "sisa-resilience-tower"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sisa-resilience-core",
  "sisa-resilience-testing",
