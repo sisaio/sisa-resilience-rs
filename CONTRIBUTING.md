@@ -52,7 +52,7 @@ cargo +1.89 check --workspace --all-targets --all-features --locked
 cargo nextest run --workspace --all-features --locked
 cargo test --doc --workspace --all-features --locked
 cargo deny check
-cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check
+cargo deny --manifest-path fuzz/Cargo.toml check
 cargo semver-checks --workspace --all-features --baseline-rev origin/main   # unless labeled `breaking`
 lychee --offline --include-fragments --hidden --exclude-path '(^|/)(\.git|\.claude|target)/' './**/*.md'
 ```
