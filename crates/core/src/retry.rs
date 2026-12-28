@@ -8,8 +8,9 @@ use std::{
 
 use crate::settings::{Jitter, RetrySettings};
 
-/// A budget holds its tokens in thousandths, so a fractional `budget_ratio` adds up exactly.
-const MILLITOKENS_PER_RETRY: u64 = 1_000;
+/// Decimal settings such as 0.0004 should buy a retry in exactly 2,500 calls.
+/// This scale keeps each deposit within the integer precision of an f64.
+const UNITS_PER_RETRY: u64 = 1_000_000_000_000_000;
 
 /// The most retries a budget saves up: enough for a burst after a quiet spell, few enough that a
 /// long quiet spell can't pay for a retry storm.
@@ -47,16 +48,21 @@ pub(crate) fn delay(
 /// a retry, and each retry takes a whole one.
 #[derive(Debug)]
 pub(crate) struct RetryBudget {
-    millitokens: AtomicU64,
+    units: AtomicU64,
     per_call: u64,
 }
 
 impl RetryBudget {
     /// A full budget that each call refills by `ratio` of a retry.
     pub(crate) fn new(ratio: f64) -> Self {
-        let per_call = (ratio * MILLITOKENS_PER_RETRY as f64).round() as u64;
+        let scale = UNITS_PER_RETRY as f64;
+        let mut per_call = (ratio * scale).round() as u64;
+        // Compare in the original units so rounding cannot grant more than requested.
+        if per_call as f64 / scale > ratio {
+            per_call -= 1;
+        }
         Self {
-            millitokens: AtomicU64::new(MAX_RETRIES_SAVED * MILLITOKENS_PER_RETRY),
+            units: AtomicU64::new(MAX_RETRIES_SAVED * UNITS_PER_RETRY),
             per_call,
         }
     }
@@ -64,9 +70,9 @@ impl RetryBudget {
     /// Sets the budget to what `change` makes of it, unless `change` returns `None`; returns
     /// whether it did. Retries `change` when another call changed the budget meanwhile.
     fn update(&self, change: impl Fn(u64) -> Option<u64>) -> bool {
-        let mut current = self.millitokens.load(Ordering::Relaxed);
+        let mut current = self.units.load(Ordering::Relaxed);
         while let Some(next) = change(current) {
-            match self.millitokens.compare_exchange_weak(
+            match self.units.compare_exchange_weak(
                 current,
                 next,
                 Ordering::Relaxed,
@@ -81,14 +87,51 @@ impl RetryBudget {
 
     /// Adds one call's share, up to the most the budget saves.
     pub(crate) fn deposit(&self) {
-        let most = MAX_RETRIES_SAVED * MILLITOKENS_PER_RETRY;
-        self.update(|millitokens| Some(millitokens.saturating_add(self.per_call).min(most)));
+        self.credit(self.per_call);
+    }
+
+    fn credit(&self, amount: u64) {
+        let most = MAX_RETRIES_SAVED * UNITS_PER_RETRY;
+        self.update(|units| (units < most).then(|| (units + amount).min(most)));
     }
 
     /// Takes one retry from the budget; `false`, taking nothing, when it holds less than one.
-    pub(crate) fn withdraw(&self) -> bool {
-        self.update(|millitokens| millitokens.checked_sub(MILLITOKENS_PER_RETRY))
+    fn withdraw(&self) -> bool {
+        self.update(|units| units.checked_sub(UNITS_PER_RETRY))
     }
+
+    /// Hold a retry while waiting. Dropping the call refunds it until the operation starts.
+    pub(crate) fn reserve(&self) -> Option<Reservation<'_>> {
+        self.withdraw().then(|| Reservation { budget: Some(self) })
+    }
+}
+
+pub(crate) struct Reservation<'a> {
+    budget: Option<&'a RetryBudget>,
+}
+
+impl Reservation<'_> {
+    pub(crate) fn spend(mut self) {
+        self.budget = None;
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if let Some(budget) = self.budget {
+            budget.credit(UNITS_PER_RETRY);
+        }
+    }
+}
+
+/// A classifier may ask for a wait too large for one timer when the total timeout is off.
+pub(crate) async fn sleep(mut wait: Duration) {
+    let chunk = Duration::from_millis(crate::settings::MAX_DURATION_MS);
+    while wait > chunk {
+        tokio::time::sleep(chunk).await;
+        wait -= chunk;
+    }
+    tokio::time::sleep(wait).await;
 }
 
 #[cfg(test)]
@@ -176,5 +219,29 @@ mod tests {
         (0..100).for_each(|_| budget.deposit());
 
         assert_eq!((0..20).filter(|_| budget.withdraw()).count(), 10);
+    }
+
+    #[test]
+    fn small_deposits_neither_round_up_nor_disappear() {
+        for (ratio, calls) in [(0.0006, 1667), (0.0004, 2500)] {
+            let budget = RetryBudget::new(ratio);
+            while budget.withdraw() {}
+            for _ in 1..calls {
+                budget.deposit();
+            }
+            assert!(!budget.withdraw());
+            budget.deposit();
+            assert!(budget.withdraw());
+        }
+    }
+
+    #[test]
+    fn refunding_a_reservation_cannot_overfill_the_budget() {
+        let budget = RetryBudget::new(0.5);
+        let reserved = budget.reserve().unwrap();
+        budget.deposit();
+        budget.deposit();
+        drop(reserved);
+        assert_eq!((0..11).filter(|_| budget.withdraw()).count(), 10);
     }
 }
