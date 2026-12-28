@@ -1,10 +1,5 @@
-# The commit and branch rules, the Markdown links and the dependency policy; formatting, lints,
-# the docs and the MSRV build; breaking API changes; the tests; and coverage on main. PRs and pushes
-# to main that change no Rust inputs skip the Rust jobs; `ci` sums them up for the ruleset.
-#
-# Every sisaio crate repository has the same jobs under the same names: changes, policy, lint,
-# semver, test, ci and coverage. The crate names, the MSRV and the facade's features are this
-# repository's own.
+# Every PR runs the test suite. Only changes to build inputs need the extra Rust jobs.
+# The ci job collects their results for the main ruleset.
 name: CI
 
 on:
@@ -67,8 +62,9 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           api=false
-          if git diff --no-renames --name-only "$BASE...$HEAD" | grep -qE \
-            '^crates/(core|tower|sisa-resilience)/(src/|Cargo\.toml$)|^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.github/workflows/ci\.yml)$'; then
+          files=$(git diff --no-renames --name-only "$BASE...$HEAD")
+          if grep -qE \
+            '^crates/(core|tower|sisa-resilience)/(src/|Cargo\.toml$)|^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.github/workflows/ci\.yml)$' <<< "$files"; then
             api=true
           fi
           echo "api=$api" >> "$GITHUB_OUTPUT"
@@ -122,7 +118,9 @@ jobs:
 
       - name: Check the dependency policy
         if: needs.changes.outputs.code == 'true'
-        run: cargo deny --log-level warn --all-features check
+        run: |
+          cargo deny --log-level warn --all-features check
+          cargo deny --log-level warn --manifest-path fuzz/Cargo.toml --config deny.toml check
 
   lint:
     name: lint
@@ -256,7 +254,7 @@ jobs:
   test:
     name: test
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name == 'pull_request' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
     steps:
@@ -283,12 +281,33 @@ jobs:
       - name: Run the doc tests
         run: cargo test --doc --workspace --all-features --locked
 
+  fuzz:
+    name: fuzz settings
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the settings test tools
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Check settings validation and JSON round trips
+        run: |
+          mkdir -p fuzz/corpus/settings
+          cargo +nightly fuzz run settings --sanitizer none fuzz/corpus/settings fuzz/seeds -- -runs=10000 -max_len=4096
+
   # The check the main ruleset requires: skipped jobs pass, failed or cancelled ones fail. A skipped
   # job reports no check, so the jobs themselves can't be required directly.
   ci:
     name: ci
     if: always()
-    needs: [changes, policy, lint, semver, test]
+    needs: [changes, policy, lint, semver, test, fuzz]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
     steps:

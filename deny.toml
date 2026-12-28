@@ -26,6 +26,10 @@ allow = [
   "Zlib",
 ]
 
+# The unpublished settings harness uses the LLVM libFuzzer sources bundled by this binding.
+# Review its license again when upgrading the binding. No library crate depends on it.
+exceptions = [{ crate = "libfuzzer-sys@=0.4.13", allow = ["NCSA"] }]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
