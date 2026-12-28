@@ -6,6 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/sisaio/sisa-resilience-rs/releases/tag/v0.2.1) - 2026-12-28
+
+This patch republishes all three crates from the corrected Git history. The public API and
+runtime behavior are unchanged from 0.2.0.
+
 ## [0.2.0](https://github.com/sisaio/sisa-resilience-rs/releases/tag/v0.2.0) - 2026-12-28
 
 First release. Add `sisa-resilience = "0.2"` to your dependencies. Enable the `tower` feature
