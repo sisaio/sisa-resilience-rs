@@ -6,9 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
-## [0.2.0](https://github.com/sisaio/sisa-resilience-rs/releases/tag/v0.2.0) - 2026-11-28
+## [0.2.0](https://github.com/sisaio/sisa-resilience-rs/releases/tag/v0.2.0) - 2026-12-28
 
-The first release. The crates aren't on crates.io yet: depend on this tag from git.
+First release. Add `sisa-resilience = "0.2"` to your dependencies. Enable the `tower` feature
+to wrap a Tower service. The minimum supported Rust version is 1.89.
 
 ### Added
 

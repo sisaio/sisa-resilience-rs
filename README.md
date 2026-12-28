@@ -11,34 +11,39 @@ built once per dependency and shared by cloning.
 ```rust
 use sisa_resilience::{Outcome, Pipeline, PipelineSettings};
 
-// What a result means: an HTTP 5xx or a transport error may pass, anything else won't.
-let classify = |result: &Result<u16, std::io::Error>| match result {
-    Ok(500..) | Err(_) => Outcome::transient(None),
-    Ok(_) => Outcome::Success,
-};
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // What a result means: an HTTP 5xx or a transport error may pass, anything else won't.
+    let classify = |result: &Result<u16, std::io::Error>| match result {
+        Ok(500..) | Err(_) => Outcome::transient(None),
+        Ok(_) => Outcome::Success,
+    };
 
-let mut settings = PipelineSettings::default();
-settings.total_timeout_ms = Some(10_000);
+    let mut settings = PipelineSettings::default();
+    settings.total_timeout_ms = Some(10_000);
+    settings.attempt_timeout_ms = Some(3_000);
 
-let payments = Pipeline::new("payments-api", classify)?.with_settings(settings)?;
-let status = payments.execute(async |attempt| call(attempt).await).await?;
+    let payments = Pipeline::new("payments-api", classify)?.with_settings(settings)?;
+    // Simulate a dependency that recovers on the second attempt.
+    let status = payments
+        .execute(async |attempt| Ok(if attempt.number() == 1 { 503 } else { 200 }))
+        .await?;
+    assert_eq!(status, 200);
+    Ok(())
+}
 ```
 
 ## Quick start
 
-The crates aren't on crates.io yet: depend on the repository, pinned to a release tag.
+For the example above, add these dependencies to a Rust 2024 project and run `cargo run`.
 
 ```toml
 [dependencies]
-sisa-resilience = { git = "https://github.com/sisaio/sisa-resilience-rs", tag = "v0.2.0" }
-# With the tower layer:
-# sisa-resilience = { git = "https://github.com/sisaio/sisa-resilience-rs", tag = "v0.2.0", features = ["tower"] }
+sisa-resilience = "0.2"
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 ```
 
-- The repository is private for now, so Cargo needs a git login that can read it: set
-  `net.git-fetch-with-cli = true` under `[net]` in `.cargo/config.toml`, and Cargo fetches with
-  your own `git`, through SSH or a credential helper such as `gh auth setup-git`. CI that builds
-  your service needs a token that can read the repository too.
+- To wrap a Tower service, use `sisa-resilience = { version = "0.2", features = ["tower"] }`.
 - Pipelines record metrics through `opentelemetry` 0.33. If your service sets up OpenTelemetry
   itself, use the same 0.33 release, or the pipelines record into a provider nobody installed;
   [observability](docs/observability.md) says why.
