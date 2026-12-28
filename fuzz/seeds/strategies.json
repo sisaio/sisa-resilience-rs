@@ -1,0 +1,1 @@
+{"retry":{"budget_ratio":0.0004},"circuit_breaker":{"min_attempts":1},"bulkhead":{"max_concurrent":2,"max_queued":1}}

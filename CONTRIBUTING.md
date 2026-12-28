@@ -52,6 +52,7 @@ cargo +1.89 check --workspace --all-targets --all-features --locked
 cargo nextest run --workspace --all-features --locked
 cargo test --doc --workspace --all-features --locked
 cargo deny check
+cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check
 cargo semver-checks --workspace --all-features --baseline-rev origin/main   # unless labeled `breaking`
 lychee --offline --include-fragments --hidden --exclude-path '(^|/)(\.git|\.claude|target)/' './**/*.md'
 ```
@@ -64,10 +65,22 @@ A weekly workflow also checks the workspace with every direct dependency at its 
 version: `cargo +nightly update -Z direct-minimal-versions`, then `cargo check --workspace
 --all-targets --all-features`. Restore `Cargo.lock` afterwards.
 
-CodeQL scans the workflows on every PR and the Rust code on `main` after the merge and every
-week; its findings are under the repository's Security tab.
+CodeQL scans Rust and workflows on every PR, on pushes to `main` and weekly. Findings appear
+under the repository's Security tab. Every PR runs the workspace tests, including docs-only PRs.
 
 ## Tests
+
+The settings fuzz target checks that validation and pipeline construction agree and that valid
+settings survive a JSON round trip. It runs in its own workspace on changes to Rust inputs.
+To repeat the bounded CI run, install nightly and run the following from the repository root.
+
+```sh
+cargo install cargo-fuzz --version 0.13.2 --locked
+mkdir -p fuzz/corpus/settings
+cargo +nightly fuzz run settings --sanitizer none fuzz/corpus/settings fuzz/seeds -- -runs=10000 -max_len=4096
+```
+
+Keep regression inputs in `fuzz/seeds`. The first corpus directory holds generated inputs locally.
 
 Unit tests sit at the end of the file they test, in `#[cfg(test)] mod tests`. Tests that run a
 pipeline end to end go in a file in the crate's `tests/it/` folder, which builds as one test binary,
