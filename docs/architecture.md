@@ -74,7 +74,9 @@ timeout.
    spends budget.
 4. The retry budget is a token bucket per pipeline, shared by its clones
    ([ADR-0005](adr/0005-one-retry-budget-per-pipeline.md)): each call adds `budget_ratio` of a
-   retry, each retry takes one, and it holds at most 10, which a new pipeline starts with.
+   retry rounded down to 15 decimal places. The budget starts full and holds at most 10 retries.
+   A retry reserves one before backoff and spends it when the operation starts. Cancelling or
+   rejecting it before then returns the reservation up to the cap.
 
 ### Circuit breaker
 

@@ -72,7 +72,8 @@ pub struct RetrySettings {
     /// The share of extra load retries may add to the dependency: 0.1 by default, so about one
     /// retry for every ten calls. Each call adds this much to the pipeline's budget and each retry
     /// takes one from it, and a retry the budget can't pay for isn't made. The budget holds at
-    /// most 10 retries, which a new pipeline starts with.
+    /// most 10 retries, which a new pipeline starts with. Deposits round down to 15 decimal
+    /// places. Ratios below `1e-15` add nothing after the initial allowance.
     pub budget_ratio: f64,
 }
 
@@ -142,8 +143,8 @@ impl Default for RetrySettings {
 /// How a pipeline's circuit breaker decides to stop letting attempts through. It counts the
 /// attempts of the last `window_ms`; once it holds `min_attempts` and `failure_ratio` of them
 /// failed, it opens and rejects every attempt for `break_ms`, then lets one through as a probe,
-/// whose success closes it again. Build them from [`default`](Default::default) and set fields on
-/// it, or read them from the `circuit_breaker` table of a pipeline's settings:
+/// whose success starts a fresh window. Outstanding attempts from the old window cannot change
+/// the new one. Start from [`default`](Default::default) or read the `circuit_breaker` table:
 ///
 /// ```toml
 /// [payments-api.circuit_breaker]

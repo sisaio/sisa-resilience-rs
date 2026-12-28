@@ -95,11 +95,28 @@ enum State {
     HalfOpen { probing: bool },
 }
 
+#[derive(Debug)]
+struct Circuit {
+    state: State,
+    // Permits only count in the closed window that admitted them.
+    generation: u64,
+}
+
+impl State {
+    fn gauge(&self) -> BreakerState {
+        match self {
+            Self::Closed(_) => BreakerState::Closed,
+            Self::Open { .. } => BreakerState::Open,
+            Self::HalfOpen { .. } => BreakerState::HalfOpen,
+        }
+    }
+}
+
 /// A pipeline's circuit breaker, shared by its clones.
 #[derive(Debug)]
 pub(crate) struct CircuitBreaker {
     settings: CircuitBreakerSettings,
-    state: Mutex<State>,
+    circuit: Mutex<Circuit>,
     pipeline: Arc<str>,
     attribute: KeyValue,
 }
@@ -114,67 +131,76 @@ impl CircuitBreaker {
         METRICS.breaker_changed(&attribute, BreakerState::Closed);
 
         Self {
-            state: Mutex::new(State::Closed(Box::new(Window::new(settings.window())))),
+            circuit: Mutex::new(Circuit {
+                state: State::Closed(Box::new(Window::new(settings.window()))),
+                generation: 0,
+            }),
             settings,
             pipeline,
             attribute,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Circuit> {
+        self.circuit.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Moves the circuit to `next`, logging and counting the change.
-    fn change(&self, state: &mut State, next: State) {
-        let (gauge, message) = match next {
-            State::Closed(_) => (BreakerState::Closed, "circuit closed"),
-            State::Open { .. } => (BreakerState::Open, "circuit opened"),
-            State::HalfOpen { .. } => (BreakerState::HalfOpen, "circuit half-open"),
-        };
+    /// Commit before calling subscribers or exporters. Neither may hold up other callers.
+    fn change(&self, mut circuit: MutexGuard<'_, Circuit>, next: State) {
+        let mut gauge = next.gauge();
+        circuit.state = next;
+        circuit.generation = circuit.generation.wrapping_add(1);
+        drop(circuit);
 
         match gauge {
-            BreakerState::HalfOpen => tracing::debug!(pipeline = %self.pipeline, "{message}"),
-            _ => tracing::info!(pipeline = %self.pipeline, "{message}"),
+            BreakerState::Closed => tracing::info!(pipeline = %self.pipeline, "circuit closed"),
+            BreakerState::Open => tracing::info!(pipeline = %self.pipeline, "circuit opened"),
+            BreakerState::HalfOpen => {
+                tracing::debug!(pipeline = %self.pipeline, "circuit half-open")
+            }
         }
-        METRICS.breaker_changed(&self.attribute, gauge);
-        *state = next;
+        // A later transition may have finished reporting while this one was blocked.
+        loop {
+            METRICS.breaker_changed(&self.attribute, gauge);
+            let current = self.lock().state.gauge();
+            if current == gauge {
+                break;
+            }
+            gauge = current;
+        }
     }
 
     /// Lets an attempt through, or `None` when the circuit rejects it: open and still in its
     /// break, or half-open with a probe running. The first attempt after the break is the probe.
     pub(crate) fn enter(&self) -> Option<Permit<'_>> {
-        let now = Instant::now();
-        let mut state = self.lock();
-
-        let probe = match *state {
-            State::Closed(_) => false,
-            State::Open { until } if now < until => return None,
+        let mut circuit = self.lock();
+        let generation = match circuit.state {
+            State::Closed(_) => Some(circuit.generation),
+            State::Open { until } if Instant::now() < until => return None,
             State::HalfOpen { probing: true } => return None,
             State::Open { .. } => {
-                self.change(&mut state, State::HalfOpen { probing: true });
-                true
+                self.change(circuit, State::HalfOpen { probing: true });
+                None
             }
             State::HalfOpen { probing: false } => {
-                *state = State::HalfOpen { probing: true };
-                true
+                circuit.state = State::HalfOpen { probing: true };
+                None
             }
         };
 
         Some(Permit {
             breaker: self,
-            probe,
+            generation,
             recorded: false,
         })
     }
 
-    /// Counts how the attempt that `probe` describes ended.
-    fn record(&self, probe: bool, failed: bool) {
+    fn record(&self, generation: Option<u64>, failed: bool) {
+        let mut circuit = self.lock();
         let now = Instant::now();
-        let mut state = self.lock();
-
-        let next = match &mut *state {
-            State::Closed(window) if !probe => {
+        let current = circuit.generation;
+        let next = match &mut circuit.state {
+            State::Closed(window) if generation == Some(current) => {
                 window.record(now, failed);
                 let (attempts, failures) = window.counts(now);
                 let tripped = failed
@@ -184,7 +210,7 @@ impl CircuitBreaker {
                     until: now + self.settings.break_duration(),
                 })
             }
-            State::HalfOpen { .. } if probe => Some(if failed {
+            State::HalfOpen { .. } if generation.is_none() => Some(if failed {
                 State::Open {
                     until: now + self.settings.break_duration(),
                 }
@@ -196,7 +222,7 @@ impl CircuitBreaker {
         };
 
         if let Some(next) = next {
-            self.change(&mut state, next);
+            self.change(circuit, next);
         }
     }
 }
@@ -206,7 +232,8 @@ impl CircuitBreaker {
 #[derive(Debug)]
 pub(crate) struct Permit<'breaker> {
     breaker: &'breaker CircuitBreaker,
-    probe: bool,
+    // A probe has no closed window.
+    generation: Option<u64>,
     recorded: bool,
 }
 
@@ -214,17 +241,17 @@ impl Permit<'_> {
     /// Counts the attempt, and whether it failed.
     pub(crate) fn record(mut self, failed: bool) {
         self.recorded = true;
-        self.breaker.record(self.probe, failed);
+        self.breaker.record(self.generation, failed);
     }
 }
 
 // Frees the probe's slot when its attempt never finished.
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        if self.recorded || !self.probe {
+        if self.recorded || self.generation.is_some() {
             return;
         }
-        if let State::HalfOpen { probing } = &mut *self.breaker.lock() {
+        if let State::HalfOpen { probing } = &mut self.breaker.lock().state {
             *probing = false;
         }
     }
@@ -353,5 +380,22 @@ mod tests {
 
         assert!(breaker.enter().is_none());
         drop(probe);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn attempts_from_an_old_window_do_not_count_after_recovery() {
+        for stale_failure in [true, false] {
+            let breaker = breaker();
+            let early = breaker.enter().unwrap();
+            (0..4).for_each(|_| run(&breaker, true));
+            tokio::time::advance(Duration::from_secs(5)).await;
+            run(&breaker, false);
+
+            early.record(stale_failure);
+            (0..3).for_each(|_| run(&breaker, true));
+            assert!(breaker.enter().is_some());
+            run(&breaker, true);
+            assert!(breaker.enter().is_none());
+        }
     }
 }

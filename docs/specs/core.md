@@ -43,15 +43,18 @@ uses: `pipeline.execute(async |attempt| client.get(url).send().await)`.
    `sisa.resilience.rejections`, and the breaker doesn't count it.
 4. It classifies the attempt's result and records a debug event with the outcome. An attempt
    timeout counts as transient. The breaker counts a transient outcome as a failure, and may
-   open, as [Circuit breaker](../architecture.md#circuit-breaker) says.
+   open, as [Circuit breaker](../architecture.md#circuit-breaker) says. After a probe closes
+   the circuit, results from the previous window no longer count.
 5. On a transient outcome, it retries as [Retry](../architecture.md#retry) says: it waits the
    jittered backoff, or the outcome's `retry_after` when longer, and runs the next attempt, while
-   `max_attempts`, the deadline and the budget allow. Each retry counts in
-   `sisa.resilience.retries`, and a stop with retries still wanted in
-   `sisa.resilience.retries.exhausted`.
+   `max_attempts`, the deadline and the budget allow. The pipeline reserves a retry and drops
+   the previous result before waiting. Starting the operation spends the reservation and counts
+   in `sisa.resilience.retries`. Cancellation or rejection before then refunds it. A stop with
+   retries still wanted counts in `sisa.resilience.retries.exhausted`.
 6. It returns the last attempt's result, its error as `ResilienceError::Inner`; or, when a timeout
    elapses first, drops the attempt, counts it in `sisa.resilience.timeouts`, and returns
-   `ResilienceError::Timeout` naming the timeout.
+   `ResilienceError::Timeout` naming the timeout. If both work and its timer are ready on the
+   same poll, the timeout wins. The total timeout takes precedence over the attempt timeout.
 7. It records the call's duration and how it ended in `sisa.resilience.call.duration`.
 
 The call runs in an info span `pipeline execute`, and each attempt in a debug span

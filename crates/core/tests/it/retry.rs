@@ -221,3 +221,82 @@ async fn clones_share_one_retry_budget() {
 
     assert_eq!(failing.calls(), 15 + 11);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_late_wakeup_cannot_start_a_retry_after_the_total_deadline() {
+    let mut settings = PipelineSettings::default();
+    settings.total_timeout_ms = Some(101);
+    settings.attempt_timeout_ms = None;
+    settings.retry = Some(exact_retry());
+    let users = pipeline(settings);
+    let mut call = std::pin::pin!(users.execute(async |attempt| {
+        assert_eq!(attempt.number(), 1);
+        Err("busy")
+    }));
+
+    super::assert_pending(call.as_mut()).await;
+    tokio::time::advance(Duration::from_millis(102)).await;
+
+    assert!(matches!(
+        call.await,
+        Err(ResilienceError::Timeout {
+            kind: TimeoutKind::Total,
+            ..
+        })
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unrepresentable_retry_after_returns_the_last_result_with_a_deadline() {
+    let users = Pipeline::new("users", |_: &Result<(), &str>| {
+        Outcome::transient(Duration::MAX)
+    })
+    .unwrap();
+
+    let error = users.execute(async |_| Err("busy")).await.unwrap_err();
+    assert_eq!(error.into_inner(), Some("busy"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_retry_after_without_a_deadline_waits_in_full() {
+    let mut settings = PipelineSettings::default();
+    settings.total_timeout_ms = None;
+    let delay = Duration::from_millis(sisa_resilience_core::settings::MAX_DURATION_MS + 1);
+    let users = Pipeline::new("users", move |result: &Result<(), ()>| {
+        if result.is_err() {
+            Outcome::transient(delay)
+        } else {
+            Outcome::Success
+        }
+    })
+    .unwrap()
+    .with_settings(settings)
+    .unwrap();
+    let started = Instant::now();
+    users
+        .execute(async |attempt| {
+            if attempt.number() == 1 {
+                Err(())
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(started.elapsed(), delay);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_backoffs_refund_the_budget_and_release_the_result_before_sleep() {
+    let users = Pipeline::new("users", |_: &Result<(), std::sync::Arc<()>>| {
+        Outcome::transient(Duration::from_secs(1))
+    })
+    .unwrap();
+    let response = std::sync::Arc::new(());
+    // Without a refund the twelfth call cannot afford a retry.
+    for _ in 0..12 {
+        let mut call = std::pin::pin!(users.execute(async |_| Err(response.clone())));
+        super::assert_pending(call.as_mut()).await;
+        assert_eq!(std::sync::Arc::strong_count(&response), 1);
+    }
+}

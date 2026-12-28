@@ -26,8 +26,10 @@ list every metric with its attributes and what it counts.
 | `sisa.resilience.call.duration` | histogram, seconds | `pipeline`, `outcome`: `success`, `transient`, `permanent`, `timeout` or `rejected` |
 
 `outcome` is what the classifier called the last attempt's result, `timeout` when a timeout
-ended the call, or `rejected` when a strategy rejected it. Count calls with the histogram's count. An attempt that times out and is retried
-counts once in `timeouts` and once in `retries`, with `reason` `timeout`.
+ended the call, or `rejected` when a strategy rejected it. Count calls with the histogram's count.
+An attempt that times out and is retried counts once in `timeouts` and once in `retries`, with
+`reason` `timeout`. The retry counts only when the operation starts again. A cancelled backoff
+or a rejected retry adds nothing to that counter.
 
 Each pipeline name keeps one set of series in the SDK for the life of the process. Keep names a
 fixed set, one per dependency such as `payments-api`, and never put a tenant, a URL or other request
