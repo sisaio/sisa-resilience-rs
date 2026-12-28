@@ -120,7 +120,7 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: |
           cargo deny --log-level warn --all-features check
-          cargo deny --log-level warn --manifest-path fuzz/Cargo.toml --config deny.toml check
+          cargo deny --log-level warn --manifest-path fuzz/Cargo.toml check
 
   lint:
     name: lint
