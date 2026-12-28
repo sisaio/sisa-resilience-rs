@@ -3,6 +3,7 @@
 use std::{
     fmt,
     sync::{Arc, LazyLock},
+    task::Poll,
 };
 
 use opentelemetry::KeyValue;
@@ -16,6 +17,35 @@ use crate::{
     metrics::{self, CallOutcome, ExhaustedCause, METRICS, RejectedBy, RetryReason},
     retry::{self, RetryBudget},
 };
+
+/// Tokio polls work before its timer. After a wait, let the timer win a tie without
+/// registering a timer for work that finishes on the first poll.
+async fn before<F: Future>(deadline: Option<Instant>, work: F) -> Option<F::Output> {
+    let mut work = std::pin::pin!(work);
+    let Some(end) = deadline else {
+        return Some(work.await);
+    };
+    let first = std::future::poll_fn(|context| Poll::Ready(work.as_mut().poll(context))).await;
+    if let Poll::Ready(value) = first {
+        return Some(value);
+    }
+
+    let mut timer = std::pin::pin!(tokio::time::sleep_until(end));
+    let mut register = true;
+    std::future::poll_fn(|context| {
+        // Timer registration can round up to the next tick or run out of Tokio's poll budget.
+        if Instant::now() >= end || timer.as_mut().poll(context).is_ready() {
+            Poll::Ready(None)
+        } else if register {
+            // Work was already polled above. Only register the timer on this poll.
+            register = false;
+            Poll::Pending
+        } else {
+            work.as_mut().poll(context).map(Some)
+        }
+    })
+    .await
+}
 
 /// The retry budget for `settings`; a pipeline that doesn't retry never touches it.
 fn budget_for(settings: &PipelineSettings) -> Arc<RetryBudget> {
@@ -157,7 +187,10 @@ impl<C> Pipeline<C> {
     /// An attempt whose result the classifier calls [`Outcome::Transient`], or that runs past the
     /// attempt timeout, is tried again after a wait, at least as long as the `retry_after` it
     /// carries. No retry is made past `retry.max_attempts`, when the retry budget is spent, or when
-    /// the wait would reach the total timeout; the call then returns the last attempt's result.
+    /// the wait would reach the total timeout. The call then returns the last attempt's result.
+    /// Otherwise the pipeline drops the result before waiting. It refunds the reserved retry if
+    /// the call ends before the operation starts again. A timeout wins when the timer and the
+    /// waiting work become ready together.
     ///
     /// While the circuit breaker is open, an attempt is rejected without running the operation,
     /// and the call returns [`ResilienceError::CircuitOpen`] without retrying. So is an attempt
@@ -184,26 +217,25 @@ impl<C> Pipeline<C> {
             .map(|timeout| started + timeout);
         let attempts = self.attempts(&mut operation, deadline);
 
-        let (result, outcome) = match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, attempts)
-                .await
-                .unwrap_or_else(|_elapsed| {
-                    tracing::debug!("total timeout elapsed");
-                    METRICS.timed_out(&self.attribute, TimeoutKind::Total);
-                    (
-                        Err(ResilienceError::timeout(TimeoutKind::Total)),
-                        Outcome::transient(None),
-                    )
-                }),
-            None => attempts.await,
-        };
-
-        let ended = match &result {
-            Err(ResilienceError::Timeout { .. }) => CallOutcome::Timeout,
-            Err(ResilienceError::CircuitOpen | ResilienceError::BulkheadFull) => {
-                CallOutcome::Rejected
+        let (result, ended) = match before(deadline, attempts).await {
+            Some((result, outcome)) => {
+                let ended = match &result {
+                    Err(ResilienceError::Timeout { .. }) => CallOutcome::Timeout,
+                    Err(ResilienceError::CircuitOpen | ResilienceError::BulkheadFull) => {
+                        CallOutcome::Rejected
+                    }
+                    _ => outcome.into(),
+                };
+                (result, ended)
             }
-            _ => outcome.into(),
+            None => {
+                tracing::debug!("total timeout elapsed");
+                METRICS.timed_out(&self.attribute, TimeoutKind::Total);
+                (
+                    Err(ResilienceError::timeout(TimeoutKind::Total)),
+                    CallOutcome::Timeout,
+                )
+            }
         };
         METRICS.called(&self.attribute, started.elapsed(), ended);
         if result.is_err() {
@@ -226,40 +258,47 @@ impl<C> Pipeline<C> {
         Fut: Future<Output = Result<T, E>>,
     {
         let Some(settings) = &self.settings.retry else {
-            return self.attempt(operation, 1, deadline).await;
+            return self.attempt(operation, 1, deadline, None).await;
         };
         self.budget.deposit();
 
         let mut number = 1;
+        let mut retrying = None;
         loop {
-            let (result, outcome) = self.attempt(operation, number, deadline).await;
+            let (result, outcome) = self
+                .attempt(operation, number, deadline, retrying.take())
+                .await;
             let Outcome::Transient { retry_after, .. } = outcome else {
                 return (result, outcome);
             };
 
             let wait = retry::delay(settings, number, retry_after);
-            let stop = if number >= settings.max_attempts {
-                Some(ExhaustedCause::Attempts)
-            } else if deadline.is_some_and(|deadline| Instant::now() + wait >= deadline) {
-                Some(ExhaustedCause::Deadline)
-            } else if !self.budget.withdraw() {
-                Some(ExhaustedCause::Budget)
+            let reservation = if number >= settings.max_attempts {
+                Err(ExhaustedCause::Attempts)
+            } else if deadline
+                .is_some_and(|end| wait >= end.saturating_duration_since(Instant::now()))
+            {
+                Err(ExhaustedCause::Deadline)
             } else {
-                None
+                self.budget.reserve().ok_or(ExhaustedCause::Budget)
             };
-            if let Some(cause) = stop {
-                tracing::debug!(pipeline = %self.name, attempt = number, ?cause, "retries stopped");
-                METRICS.exhausted(&self.attribute, cause);
-                return (result, outcome);
-            }
+            let reservation = match reservation {
+                Ok(token) => token,
+                Err(cause) => {
+                    tracing::debug!(pipeline = %self.name, attempt = number, ?cause, "retries stopped");
+                    METRICS.exhausted(&self.attribute, cause);
+                    return (result, outcome);
+                }
+            };
 
             let reason = match result {
                 Err(ResilienceError::Timeout { .. }) => RetryReason::Timeout,
                 _ => RetryReason::Transient,
             };
             tracing::debug!(pipeline = %self.name, attempt = number, ?wait, "retrying");
-            METRICS.retried(&self.attribute, reason);
-            tokio::time::sleep(wait).await;
+            drop(result);
+            retrying = Some((reservation, reason));
+            retry::sleep(wait).await;
             number += 1;
         }
     }
@@ -273,6 +312,7 @@ impl<C> Pipeline<C> {
         operation: &mut F,
         number: u32,
         deadline: Option<Instant>,
+        retrying: Option<(retry::Reservation<'_>, RetryReason)>,
     ) -> (Result<T, ResilienceError<E>>, Outcome)
     where
         C: Classify<T, E>,
@@ -300,25 +340,27 @@ impl<C> Pipeline<C> {
                     Some(bulkhead) => Some(bulkhead.enter().await?),
                     None => None,
                 };
+                if let Some((reservation, reason)) = retrying {
+                    reservation.spend();
+                    METRICS.retried(&self.attribute, reason);
+                }
                 Some(operation(attempt).await)
             };
 
-            let ran = match self.settings.attempt_timeout() {
-                Some(timeout) => match tokio::time::timeout(timeout, run).await {
-                    Ok(ran) => ran,
-                    Err(_elapsed) => {
-                        tracing::debug!("attempt timeout elapsed");
-                        METRICS.timed_out(&self.attribute, TimeoutKind::Attempt);
-                        if let Some(permit) = permit {
-                            permit.record(true);
-                        }
-                        return (
-                            Err(ResilienceError::timeout(TimeoutKind::Attempt)),
-                            Outcome::transient(None),
-                        );
-                    }
-                },
-                None => run.await,
+            let end = self
+                .settings
+                .attempt_timeout()
+                .map(|timeout| Instant::now() + timeout);
+            let Some(ran) = before(end, run).await else {
+                tracing::debug!("attempt timeout elapsed");
+                METRICS.timed_out(&self.attribute, TimeoutKind::Attempt);
+                if let Some(permit) = permit {
+                    permit.record(true);
+                }
+                return (
+                    Err(ResilienceError::timeout(TimeoutKind::Attempt)),
+                    Outcome::transient(None),
+                );
             };
             let Some(result) = ran else {
                 tracing::debug!("bulkhead full; attempt rejected");

@@ -99,3 +99,22 @@ async fn a_rejection_is_not_a_failure_for_the_breaker() {
 
     assert_eq!(value.unwrap(), "Grace");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_slot_that_frees_after_the_attempt_deadline_cannot_start_the_operation() {
+    let users = pipeline(1);
+    let mut queued = std::pin::pin!(users.execute(async |_| panic!("expired attempt ran")));
+    {
+        let mut holder = std::pin::pin!(users.execute(|_| std::future::pending()));
+        super::assert_pending(holder.as_mut()).await;
+        super::assert_pending(queued.as_mut()).await;
+        tokio::time::advance(Duration::from_secs(6)).await;
+    }
+    assert!(matches!(
+        queued.await,
+        Err(ResilienceError::Timeout {
+            kind: TimeoutKind::Attempt,
+            ..
+        })
+    ));
+}

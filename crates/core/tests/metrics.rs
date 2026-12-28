@@ -65,6 +65,13 @@ async fn a_pipeline_counts_retries_timeouts_rejections_and_call_durations() {
     retrying.total_timeout_ms = Some(1_000);
     retrying.attempt_timeout_ms = Some(200);
     retrying.retry = Some(retry);
+    // A cancelled backoff never starts a retry and must not increment its counter.
+    let cancelled = pipeline.clone().with_settings(retrying.clone()).unwrap();
+    tokio::select! {
+        biased;
+        _ = cancelled.execute(async |_| Err("reset")) => panic!("expected backoff"),
+        () = std::future::ready(()) => {}
+    }
     let flaky = FakeDependency::new()
         .then(Duration::ZERO, Err("reset"))
         .then(Duration::from_millis(300), Ok("late"))
