@@ -8,6 +8,7 @@ body:
       value: |
         Thanks for reporting. For a security problem, don't open an issue: report it privately as
         [SECURITY.md](https://github.com/sisaio/sisa-resilience-rs/blob/main/SECURITY.md) explains.
+  # own: area
   - type: dropdown
     id: crate
     attributes:
@@ -19,6 +20,7 @@ body:
         - Not sure
     validations:
       required: true
+  # end own
   - type: input
     id: version
     attributes:
@@ -45,8 +47,9 @@ body:
     id: logs
     attributes:
       label: Errors and logs
-      description: The error, and logs with `RUST_LOG=sisa_resilience=debug` if you can. This issue is public, so replace any URL or value you don't want seen.
+      description: The error, and logs with `RUST_LOG=sisa_resilience=debug` if you can. This issue is public, so replace any name, key, address or value you don't want seen.
       render: text
+  # own: environment
   - type: input
     id: dependency
     attributes:
@@ -57,6 +60,7 @@ body:
     id: environment
     attributes:
       label: Rust version and OS
-      placeholder: "rustc 1.89.0, Linux x86_64"
+      placeholder: "rustc 1.100.1, Linux x86_64"
     validations:
       required: true
+  # end own

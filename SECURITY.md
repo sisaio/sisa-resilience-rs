@@ -23,15 +23,19 @@ not in a public issue.
 
 ## What counts
 
+<!-- own: counts -->
 A request, a response, a URL with its credentials or an operation's error text reaching a log
 line, a span or a `Debug` output at info level or above is a vulnerability: info spans and
 warnings carry the pipeline's name and the strategy, never what the call carried.
+<!-- end own -->
 
 ## Verifying a release
 
-Each GitHub release carries the crates' `.crate` files as crates.io serves them, checked against a
-packaging of the tagged source, and a Sigstore bundle with their SLSA build provenance, made by the
-release workflow. Check a downloaded crate with the GitHub CLI:
+Each GitHub release carries the crates' `.crate` files as crates.io serves them, checked against
+a packaging of the tagged source, and a Sigstore bundle with their SLSA build provenance, made by
+the release workflow.
+
+Check a downloaded crate with the GitHub CLI:
 
 ```sh
 gh attestation verify sisa-resilience-<version>.crate --repo sisaio/sisa-resilience-rs \
