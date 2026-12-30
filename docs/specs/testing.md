@@ -1,6 +1,6 @@
 # Crate: sisa-resilience-testing
 
-Status: **Draft** | Accepted | Implemented in <version> · Published: no · Label: `area:testing` · Commit scope: `testing`
+Status: **Implemented** in 0.2.0 · Published: no · Label: `area:testing` · Commit scope: `testing`
 
 ## Purpose
 

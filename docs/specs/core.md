@@ -1,6 +1,6 @@
 # Crate: sisa-resilience-core
 
-Status: **Draft** | Accepted | Implemented in <version> · Published: yes · Label: `area:core` · Commit scope: `core`
+Status: **Implemented** in 0.2.0 · Published: yes · Label: `area:core` · Commit scope: `core`
 
 ## Purpose
 
