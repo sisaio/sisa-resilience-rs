@@ -1,6 +1,6 @@
 # Crate: sisa-resilience
 
-Status: **Draft** | Accepted | Implemented in <version> · Published: yes · Label: `area:facade` · Commit scope: `facade`
+Status: **Implemented** in 0.2.0 · Published: yes · Label: `area:facade` · Commit scope: `facade`
 
 ## Purpose
 

@@ -1,6 +1,6 @@
 # Crate: sisa-resilience-tower
 
-Status: **Draft** | Accepted | Implemented in <version> · Published: yes · Label: `area:tower` · Commit scope: `tower`
+Status: **Implemented** in 0.2.0 · Published: yes · Label: `area:tower` · Commit scope: `tower`
 
 ## Purpose
 
