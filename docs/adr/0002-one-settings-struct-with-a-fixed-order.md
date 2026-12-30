@@ -1,6 +1,6 @@
 # ADR-0002: One settings struct with a fixed order
 
-- Status: **Proposed**
+- Status: **Accepted**
 - Date: 2026-11-27
 - Deciders: Sang Au
 

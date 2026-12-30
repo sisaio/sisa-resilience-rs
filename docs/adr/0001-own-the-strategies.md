@@ -1,6 +1,6 @@
 # ADR-0001: Own the strategies
 
-- Status: **Proposed**
+- Status: **Accepted**
 - Date: 2026-11-27
 - Deciders: Sang Au
 
