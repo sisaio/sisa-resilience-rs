@@ -1,6 +1,6 @@
 # ADR-0004: Classify results through a trait
 
-- Status: **Proposed**
+- Status: **Accepted**
 - Date: 2026-11-27
 - Deciders: Sang Au
 

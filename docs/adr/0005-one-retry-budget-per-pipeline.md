@@ -1,6 +1,6 @@
 # ADR-0005: One retry budget per pipeline
 
-- Status: **Proposed**
+- Status: **Accepted**
 - Date: 2026-11-27
 - Deciders: Sang Au
 

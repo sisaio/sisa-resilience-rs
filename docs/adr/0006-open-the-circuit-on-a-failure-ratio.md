@@ -1,6 +1,6 @@
 # ADR-0006: Open the circuit on a failure ratio over a rolling window
 
-- Status: **Proposed**
+- Status: **Accepted**
 - Date: 2026-11-27
 - Deciders: Sang Au
 

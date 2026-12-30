@@ -1,6 +1,6 @@
 # ADR-0003: Share a pipeline by cloning
 
-- Status: **Proposed**
+- Status: **Accepted**
 - Date: 2026-11-27
 - Deciders: Sang Au
 
