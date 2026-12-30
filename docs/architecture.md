@@ -47,13 +47,13 @@ flowchart LR
     call([execute]) --> total[Total timeout] --> retry[Retry] --> breaker[Circuit breaker] --> attempt[Attempt timeout] --> bulkhead[Bulkhead] --> operation([operation])
 ```
 
-| # | Strategy | Setting | Default | Since |
-| --- | --- | --- | --- | --- |
-| 1 | Total timeout: the whole call, every attempt and wait included | `total_timeout_ms` | 30 s | 0.1.0 |
-| 2 | Retry: another attempt after a transient failure or an attempt timeout, with jittered exponential backoff and a retry budget | `retry` | 3 attempts, 100 ms doubling to 5 s, full jitter, 10% budget | 0.1.0 |
-| 3 | Circuit breaker: rejects attempts while too many recent ones failed | `circuit_breaker` | Off; when on, opens at 50% of at least 10 attempts in 30 s, for 30 s | 0.2.0 |
-| 4 | Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s | 0.1.0 |
-| 5 | Bulkhead: caps attempts in flight, with a bounded queue | `bulkhead` | Off; when on, 100 at once and no queue | 0.2.0 |
+| # | Strategy | Setting | Default |
+| --- | --- | --- | --- |
+| 1 | Total timeout: the whole call, every attempt and wait included | `total_timeout_ms` | 30 s |
+| 2 | Retry: another attempt after a transient failure or an attempt timeout, with jittered exponential backoff and a retry budget | `retry` | 3 attempts, 100 ms doubling to 5 s, full jitter, 10% budget |
+| 3 | Circuit breaker: rejects attempts while too many recent ones failed | `circuit_breaker` | Off; when on, opens at 50% of at least 10 attempts in 30 s, for 30 s |
+| 4 | Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s |
+| 5 | Bulkhead: caps attempts in flight, with a bounded queue | `bulkhead` | Off; when on, 100 at once and no queue |
 
 Retry sits between the two timeouts, so each attempt gets its own timeout and every attempt and
 wait counts against the total. The circuit breaker sits inside retry, so it counts every attempt,

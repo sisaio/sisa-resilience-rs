@@ -6,9 +6,8 @@ progress. Each milestone is a release, and the milestones on GitHub come from
 
 | Milestone | Status | Goal |
 | --- | --- | --- |
-| 0.1.0 | Next | First release: retry with jittered backoff and a budget, total and attempt timeouts, result classification, the closure API and metrics |
-| 0.2.0 | Planned | Circuit breaker and bulkhead, and the tower adapter crate |
-| 0.3.0 | Planned | Classifiers for HTTP, sqlx and Redis, and the standard presets |
+| 0.2.0 | Released | First release: retry with jittered backoff and a budget, total and attempt timeouts, a circuit breaker, a bulkhead, result classification, the closure API, the tower adapter crate and metrics |
+| 0.3.0 | Next | Classifiers for HTTP, sqlx and Redis, and the standard presets |
 | 0.4.0 | Planned | Hedging, fallback and the chaos strategy |
 
 ## Later
