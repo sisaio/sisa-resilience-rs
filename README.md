@@ -1,10 +1,14 @@
 # sisa-resilience-rs
 
 [![CI](https://github.com/sisaio/sisa-resilience-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sisaio/sisa-resilience-rs/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sisaio/sisa-resilience-rs/badge)](https://scorecard.dev/viewer/?uri=github.com/sisaio/sisa-resilience-rs)
 [![codecov](https://codecov.io/gh/sisaio/sisa-resilience-rs/graph/badge.svg)](https://codecov.io/gh/sisaio/sisa-resilience-rs)
-[![MSRV](https://img.shields.io/badge/MSRV-1.89-blue)](https://github.com/sisaio/sisa-resilience-rs/blob/main/Cargo.toml)
+[![crates.io](https://img.shields.io/crates/v/sisa-resilience.svg)](https://crates.io/crates/sisa-resilience)
+[![docs.rs](https://img.shields.io/docsrs/sisa-resilience)](https://docs.rs/sisa-resilience)
+[![MSRV](https://img.shields.io/crates/msrv/sisa-resilience)](https://github.com/sisaio/sisa-resilience-rs/blob/main/Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sisaio/sisa-resilience-rs/blob/main/LICENSE)
 
+<!-- own: readme -->
 Resilience for Rust services: every call to a dependency runs through one pipeline of strategies,
 built once per dependency and shared by cloning.
 
@@ -51,16 +55,17 @@ tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 ## What it does
 
-| Strategy | Setting | Default | Since |
-| --- | --- | --- | --- |
-| Total timeout: the whole call, every attempt included | `total_timeout_ms` | 30 s | 0.1.0 |
-| Retry: jittered exponential backoff within a retry budget | `retry` | 3 attempts | 0.1.0 |
-| Circuit breaker: fail fast while a dependency keeps failing | `circuit_breaker` | Off | 0.2.0 |
-| Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s | 0.1.0 |
-| Bulkhead: cap attempts in flight | `bulkhead` | Off | 0.2.0 |
+| Strategy | Setting | Default |
+| --- | --- | --- |
+| Total timeout: the whole call, every attempt included | `total_timeout_ms` | 30 s |
+| Retry: jittered exponential backoff within a retry budget | `retry` | 3 attempts |
+| Circuit breaker: fail fast while a dependency keeps failing | `circuit_breaker` | Off |
+| Attempt timeout: one attempt | `attempt_timeout_ms` | 8 s |
+| Bulkhead: cap attempts in flight | `bulkhead` | Off |
 
 The strategies run in a fixed order, outermost first, whatever order the settings list them in;
-[Architecture](docs/architecture.md#strategy-order) shows it. Hedging and fallback follow, as the [roadmap](ROADMAP.md) says.
+[Architecture](docs/architecture.md#strategy-order) shows it. Hedging and fallback follow, as the
+[roadmap](ROADMAP.md) says.
 
 Settings are a plain struct with serde, so a pipeline reads its settings from a config file under
 its name. Durations are milliseconds in fields that end in `_ms`, and `validate` names the field
@@ -83,12 +88,16 @@ each strategy at work, then does the same through the tower layer:
 cargo run -p quickstart --bin pipeline
 cargo run -p quickstart --bin tower
 ```
+<!-- end own -->
 
-## Docs
+## More
 
-The [docs](docs/README.md) explain how the library works, [CONTRIBUTING.md](CONTRIBUTING.md) the
-checks and the Git rules, and the [decisions](docs/adr/README.md) why it is this way.
+- [Docs](https://github.com/sisaio/sisa-resilience-rs/blob/main/docs/README.md): how the crates fit and what
+  they guarantee, each crate's spec, and the decisions.
+- [Roadmap](https://github.com/sisaio/sisa-resilience-rs/blob/main/ROADMAP.md) and
+  [changelog](https://github.com/sisaio/sisa-resilience-rs/blob/main/CHANGELOG.md).
+- [Contributing](https://github.com/sisaio/sisa-resilience-rs/blob/main/CONTRIBUTING.md): building, testing
+  and conventions.
+- [Security](https://github.com/sisaio/sisa-resilience-rs/blob/main/SECURITY.md): reporting a vulnerability.
 
-## License
-
-[MIT](LICENSE).
+MIT licensed.
