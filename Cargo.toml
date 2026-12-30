@@ -1,3 +1,4 @@
+# own: packages
 # The library crates, their test helpers and the examples.
 [workspace]
 members = ["crates/*", "examples/*"]
@@ -11,6 +12,7 @@ rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/sisaio/sisa-resilience-rs"
 readme = "README.md"
+# end own
 
 # Lints every package takes, through its `[lints] workspace = true`, for all its targets: library,
 # tests, benches and examples. The same block is in every sisaio crate repository.
@@ -32,6 +34,7 @@ unwrap_used = "warn"
 dbg_macro = "warn"
 todo = "warn"
 
+# own: dependencies
 [workspace.dependencies]
 # The library crates, at the coordinated version.
 sisa-resilience-core = { path = "crates/core", version = "0.2.1" }
@@ -80,3 +83,4 @@ debug = true
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
+# end own

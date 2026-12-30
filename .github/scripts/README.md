@@ -50,7 +50,8 @@ replaced, and rulesets made by hand under other names are left alone.
   which fails when a job it needs fails and passes when they pass or are skipped, CodeQL's
   `analyze (actions)`, and dependency `review`. A new CI job goes in `ci`'s `needs`, not in the
   list; when a listed check is renamed, update the list too, or merges wait on a check that never
-  runs. The separate Rust scan runs on each PR, on pushes to `main` and weekly.
+  runs. CodeQL's Rust scan isn't in the list: it runs on `main` after the merge and every week,
+  never on a PR.
 - A PR also needs one approval given after its latest push. CodeRabbit's auto-approval gives it;
   the author can't. CODEOWNERS review, two approvers, stale review dismissal and rules for admins
   are left off: they need a second maintainer, or only score with OpenSSF Scorecard once those do.

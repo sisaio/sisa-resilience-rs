@@ -1,3 +1,6 @@
+# The same file in every sisaio crate repository, except for what stands between `own` comments.
+
+# own: disallowed
 # Deadlines use the monotonic clock through `tokio::time`, so paused test time moves them. The
 # library reads no wall clock yet: the first reader goes in one clock module, with an ADR.
 disallowed-methods = [
@@ -5,6 +8,7 @@ disallowed-methods = [
     { path = "std::time::Instant::now", reason = "use tokio::time::Instant, which paused test time moves" },
     { path = "std::thread::sleep", reason = "use tokio::time::sleep, which paused test time moves" },
 ]
+# end own
 
 # Names are whole words: no single letter is allowed, not even clippy's default i, j, n, x, y, z
 # and w.
